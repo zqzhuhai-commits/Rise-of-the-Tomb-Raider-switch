@@ -57,6 +57,7 @@
 - `docs/GAME-FILES-zh-en.md`：游戏版本指纹 + 下载形态（GOD 容器）、解包布局、`game_root` / `movies` / `update` / DLC 的**逐文件说明与字节数**。
 - `docs/RENDER-STATUS-2026-12-22-zh.md`：渲染链路现状、已推翻的结论、已排除的改法、1 fps 约束、cvar 清单。
 - `docs/REPO-STRUCTURE-2026-12-22-zh.md`：工作树结构与构建顺序（含 `librexgpu-xenos.so` 必须手动同步这个坑）。
+- `docs/SCREENSHOTS-zh-en.md`：测试截图索引（含整图均值与色数），可直接看图对照。
 - `docs/rottr-lab-notes.md`：§1–§23 完整实验笔记。
 - `patches/`：渲染修复的完整 diff、需手工插入的两段带注释原文、三份改动文件的 SHA-256。
 - `sdk/`：本移植改动的三份 SDK 源码**完整**副本。

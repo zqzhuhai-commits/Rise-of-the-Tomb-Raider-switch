@@ -72,7 +72,7 @@ No game code, XEX, or asset is stored in this repository, and no prebuilt binary
 | `analysis_overrides.toml` | Manual overrides for functions codegen cannot infer. |
 | `patches/` | The render fix: full unified diff, the two annotated source fragments to insert by hand, and SHA-256 of the patched files. |
 | `sdk/` | **Complete** patched copies of the three SDK sources this port modifies (see below). |
-| `docs/` | Build notes, gap analysis, the 2026-12-22 render status, the lab notebook, and 8 evidence images. |
+| `docs/` | Build notes, gap analysis, the 2026-12-22 render status, the lab notebook, a bilingual screenshot index, and 12 evidence images. |
 | `*-result.json`, `dependencies.lock.json` | Checkpoints left by each pipeline stage (historical, not re-run by CI). |
 
 Not in the repository: game files, the original XEX, code generated from it, build objects, NRO/NSP images, console keys.
