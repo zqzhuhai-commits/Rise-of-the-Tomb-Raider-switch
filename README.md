@@ -1,6 +1,12 @@
 # Rise of the Tomb Raider — Switch 移植研究
+
+<p align=center>
+  <a href="README.md"><img src="https://img.shields.io/badge/中文-brightgreen?style=for-the-badge" alt="中文版"></a>
+  <a href="README.en.md"><img src="https://img.shields.io/badge/English-lightgrey?style=for-the-badge" alt="English version"></a>
+</p>
+
 《古墓丽影：崛起》Xbox 360 基础版面向 Switch / Atmosphère 的静态重编译研究。采用 ReXGlue 将 PowerPC 程序转换为 C++，再交叉编译至 ARM64；当前图形路径为 SDK 的 Xenos / Vulkan FSI 后端。
-**英文说明见 [README.en.md](README.en.md)；游戏版本指纹与逐文件清单见 [docs/GAME-FILES-zh-en.md](docs/GAME-FILES-zh-en.md)。**
+游戏版本指纹与逐文件清单见 [docs/GAME-FILES-zh-en.md](docs/GAME-FILES-zh-en.md)。
 
 ## 游戏版本（本仓库唯一匹配的目标）
 

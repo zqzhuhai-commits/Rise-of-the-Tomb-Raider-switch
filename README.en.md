@@ -1,5 +1,10 @@
 # Rise of the Tomb Raider (Xbox 360) — static recompilation port to Switch / native PC
 
+<p align=center>
+  <a href="README.md"><img src="https://img.shields.io/badge/中文-lightgrey?style=for-the-badge" alt="中文版"></a>
+  <a href="README.en.md"><img src="https://img.shields.io/badge/English-brightgreen?style=for-the-badge" alt="English version"></a>
+</p>
+
 Research port of the **Xbox 360** build of *Rise of the Tomb Raider* (2015). The PowerPC code is translated to C++ by
 [ReXGlue](https://github.com/rexglue/rexglue-sdk) and rebuilt for two targets: **Nintendo Switch** (Atmosphère, ARM64,
 Mesa/NVK) and a **native PC debug ring** (Linux x86_64, WSL) that runs the same recompiled program against the SDK's
