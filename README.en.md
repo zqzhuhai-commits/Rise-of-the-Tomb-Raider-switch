@@ -5,6 +5,15 @@
   <a href="README.en.md"><img src="https://img.shields.io/badge/English-brightgreen?style=for-the-badge" alt="English version"></a>
 </p>
 
+<p align=center>
+  <img src="docs/imgs/13-scene-draw12.png" width="32%" alt="3D scene draw replay">
+  <img src="docs/imgs/07-cg-ok-40s.png" width="32%" alt="Bink video playing">
+  <img src="docs/imgs/04-edram2d0-gbuffer.png" width="32%" alt="EDRAM 0x2D0 G-buffer">
+</p>
+
+<p align=center><sub><b>Left</b>: a single 3D scene draw replayed — geometry, textures and depth are all correct (too bright, sky unshaded). <b>Middle</b>: Bink video plays correctly. <b>Right</b>: the room G-buffer in EDRAM <code>0x2D0</code> (walls, desk, monitor, bookshelf).<br>
+Whole-frame compositing is still broken; status and evidence below.</sub></p>
+
 Research port of the **Xbox 360** build of *Rise of the Tomb Raider* (2015). The PowerPC code is translated to C++ by
 [ReXGlue](https://github.com/rexglue/rexglue-sdk) and rebuilt for two targets: **Nintendo Switch** (Atmosphère, ARM64,
 Mesa/NVK) and a **native PC debug ring** (Linux x86_64, WSL) that runs the same recompiled program against the SDK's

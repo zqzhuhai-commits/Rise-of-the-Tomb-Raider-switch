@@ -5,6 +5,15 @@
   <a href="README.en.md"><img src="https://img.shields.io/badge/English-lightgrey?style=for-the-badge" alt="English version"></a>
 </p>
 
+<p align=center>
+  <img src="docs/imgs/13-scene-draw12.png" width="32%" alt="3D 场景单 draw 重放">
+  <img src="docs/imgs/07-cg-ok-40s.png" width="32%" alt="Bink CG 正常播放">
+  <img src="docs/imgs/04-edram2d0-gbuffer.png" width="32%" alt="EDRAM 0x2D0 G-buffer">
+</p>
+
+<p align=center><sub><b>左</b>：3D 场景单 draw 重放——几何、贴图、深度都正确（亮度偏高、天空未着色）　<b>中</b>：Bink CG 正常播放　<b>右</b>：EDRAM <code>0x2D0</code> 的房间 G-buffer（墙、书桌、显示器、书架都在）<br>
+整帧合成仍不正常，现状与证据见下文。</sub></p>
+
 《古墓丽影：崛起》Xbox 360 基础版面向 Switch / Atmosphère 的静态重编译研究。采用 ReXGlue 将 PowerPC 程序转换为 C++，再交叉编译至 ARM64；当前图形路径为 SDK 的 Xenos / Vulkan FSI 后端。
 游戏版本指纹与逐文件清单见 [docs/GAME-FILES-zh-en.md](docs/GAME-FILES-zh-en.md)。
 
