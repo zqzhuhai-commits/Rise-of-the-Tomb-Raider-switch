@@ -2323,6 +2323,30 @@ bool VulkanTextureCache::LoadTextureDataFromResidentMemoryImpl(Texture& texture,
           for (uint32_t fog_byte = 0; fog_byte < fog_source_bytes; ++fog_byte) {
             fog_raw_nonzero += fog_source[fog_byte] != 0;
           }
+          // The resolve that fills this address writes a linear 8-bit image, so decode the same
+          // bytes as 640x360 RGBA8 and report them too - if this view is colourful while the tiled
+          // 64bpp view above is empty, the fetch layout, not the producer, is what is wrong.
+          uint64_t fog_linear_sums[4] = {};
+          uint64_t fog_linear_nonzero = 0;
+          constexpr uint32_t kFogLinearBytes = 640 * 360 * 4;
+          if (fog_source_bytes >= kFogLinearBytes) {
+            const size_t fog_linear_pixels = size_t(640) * 360;
+            for (size_t fog_pixel = 0; fog_pixel < fog_linear_pixels; ++fog_pixel) {
+              const uint8_t* const fog_texel = fog_source + fog_pixel * 4;
+              fog_linear_nonzero += (fog_texel[0] | fog_texel[1] | fog_texel[2] | fog_texel[3]) != 0;
+              for (uint32_t fog_channel = 0; fog_channel < 4; ++fog_channel) {
+                fog_linear_sums[fog_channel] += fog_texel[fog_channel];
+              }
+            }
+            REXGPU_INFO("[ROTTR fog mask linear view] page={:05X} nonzero={:.2f}% "
+                        "mean={:.1f}/{:.1f}/{:.1f}/{:.1f}",
+                        uint32_t(texture_key.base_page),
+                        100.0 * double(fog_linear_nonzero) / double(fog_linear_pixels),
+                        double(fog_linear_sums[0]) / double(fog_linear_pixels),
+                        double(fog_linear_sums[1]) / double(fog_linear_pixels),
+                        double(fog_linear_sums[2]) / double(fog_linear_pixels),
+                        double(fog_linear_sums[3]) / double(fog_linear_pixels));
+          }
           REXGPU_INFO(
               "[ROTTR fog mask] n={} page={:05X} pitch={} endian={} all_zero={:.2f}% "
               "red_zero={:.2f}% mean={:.1f}/{:.1f}/{:.1f}/{:.1f} "

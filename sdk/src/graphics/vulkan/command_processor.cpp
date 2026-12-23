@@ -90,13 +90,22 @@ REXCVAR_DEFINE_DOUBLE(vulkan_rottr_hdr_chain_s, -1.0, "GPU/Vulkan",
 REXCVAR_DEFINE_DOUBLE(vulkan_rottr_drop_tile_copy_388_s, -1.0, "GPU/Vulkan",
                       "Diagnostic only: drop EDRAM tile-copy draws into 0x388 after this many "
                       "seconds, to test whether they are what paints the frame white");
-REXCVAR_DEFINE_BOOL(vulkan_rottr_skip_empty_fog_pass, true, "GPU/Vulkan",
+REXCVAR_DEFINE_BOOL(vulkan_rottr_skip_fog_pass_always, true, "GPU/Vulkan",
+                    "Rise of the Tomb Raider: always drop the depth fog pass 6552BFF0A8D3AC16. In "
+                    "this port it takes its constant branch on every state we have captured and "
+                    "writes a flat 16.0 across the HDR composition surface, so skipping it is what "
+                    "keeps the scene visible until its branch condition is understood");
+REXCVAR_DEFINE_BOOL(vulkan_rottr_skip_empty_fog_pass, false, "GPU/Vulkan",
                     "Rise of the Tomb Raider: drop the depth fog pass while its half-resolution "
                     "atmosphere mask is completely empty, since its constant fallback floods the "
                     "HDR composition surface");
 // The same empty mask also feeds the volumetric/atmosphere passes. Dropping those does remove the
 // solid black quad they paint, but it also removes the scene's atmospheric lift, so this stays off
 // until the mask itself is produced (see docs/RENDER-STATUS-2026-12-23-zh-en.md).
+REXCVAR_DEFINE_BOOL(vulkan_rottr_probe_1f6b0, false, "GPU/Vulkan",
+                    "Diagnostic only: after every resolve that writes 1F6B0000, dump the bytes the "
+                    "resolve left in guest memory as a 640x360 RGBA8 image, to find out whether "
+                    "the half-resolution atmosphere mask is produced at all");
 REXCVAR_DEFINE_BOOL(vulkan_rottr_skip_empty_fog_samplers, false, "GPU/Vulkan",
                     "Rise of the Tomb Raider: drop every draw that samples the empty atmosphere "
                     "mask (removes the black quad, also removes the atmospheric lighting)");
@@ -315,6 +324,10 @@ REXCVAR_DEFINE_INT32(vulkan_rottr_small_resolve_log, 0, "GPU/Vulkan",
 // exposure - the same failure the base port fixes for SSASR (port 394).
 REXCVAR_DEFINE_BOOL(vulkan_rottr_resolve_marks_textures, true, "GPU/Vulkan",
                     "ROTTR: invalidate host textures after a readback resolve writes guest memory")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(vulkan_rottr_resolve_range_written, true, "GPU/Vulkan",
+                    "ROTTR: tell the shared-memory mirror that a readback resolve wrote its range, "
+                    "so textures actually upload the resolved bytes")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_INT32(vulkan_rottr_small_resolve_max_size, 0x40000, "GPU/Vulkan",
                      "Largest resolve write, in bytes, treated as a small buffer")
@@ -4833,11 +4846,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t 
   // atmosphere/volumetric passes that read the same buffer paint solid black quads instead of a
   // soft medium. Nothing in the frame ever writes that address as 64bpp in this port, so drop
   // every draw that samples it while it is empty rather than letting it poison the frame.
-  if (REXCVAR_GET(vulkan_rottr_skip_empty_fog_pass) && pixel_shader) {
+  if ((REXCVAR_GET(vulkan_rottr_skip_fog_pass_always) ||
+       REXCVAR_GET(vulkan_rottr_skip_empty_fog_pass)) &&
+      pixel_shader) {
     constexpr uint32_t kRottrFogMaskAddress = 0x1F6B0000;
     constexpr uint32_t kRottrFogMaskBytes = 640 * 360 * 8;
-    bool samples_fog_mask =
-        pixel_shader->ucode_data_hash() == UINT64_C(0x6552BFF0A8D3AC16);
+    const bool skip_fog_always = REXCVAR_GET(vulkan_rottr_skip_fog_pass_always);
+    bool samples_fog_mask = pixel_shader->ucode_data_hash() == UINT64_C(0x6552BFF0A8D3AC16);
     for (uint32_t fetch_index = 0;
          fetch_index < 4 && !samples_fog_mask && REXCVAR_GET(vulkan_rottr_skip_empty_fog_samplers);
          ++fetch_index) {
@@ -4851,11 +4866,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t 
       static bool rottr_fog_guard_empty = false;
       if (rottr_fog_guard_frame != frame_current_) {
         rottr_fog_guard_frame = frame_current_;
-        const bool mask_readable =
-            shared_memory_->RequestRange(kRottrFogMaskAddress, kRottrFogMaskBytes);
+        // Read the authoritative guest bytes: the shared-memory mirror only receives them when the
+        // resolve reports the range as written, so it is not a reliable emptiness source here.
         const uint8_t* const mask_bytes =
-            mask_readable ? shared_memory_->TranslatePhysicalReadOnly(kRottrFogMaskAddress)
-                          : nullptr;
+            memory_->TranslatePhysical(kRottrFogMaskAddress);
         uint32_t mask_nonzero = 0;
         for (uint32_t offset = 0; mask_bytes && offset < kRottrFogMaskBytes; offset += 4096) {
           mask_nonzero += mask_bytes[offset] != 0;
@@ -4864,14 +4878,14 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t 
         // means the buffer was never filled for this state (menu, attract loop, scene change).
         rottr_fog_guard_empty = !mask_bytes || mask_nonzero <= 4;
       }
-      if (rottr_fog_guard_empty) {
+      if (skip_fog_always || rottr_fog_guard_empty) {
         static uint32_t rottr_fog_guard_logged = 0;
         if (rottr_fog_guard_logged < 8) {
           ++rottr_fog_guard_logged;
           REXGPU_INFO(
-              "[ROTTR fog guard] frame={} ps={:016X} skipped, the atmosphere mask at {:08X} is "
-              "empty",
-              frame_current_, pixel_shader->ucode_data_hash(), kRottrFogMaskAddress);
+              "[ROTTR fog guard] frame={} ps={:016X} skipped (mask {})",
+              frame_current_, pixel_shader->ucode_data_hash(),
+              rottr_fog_guard_empty ? "empty" : "filled");
         }
         return true;
       }
@@ -7495,6 +7509,68 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
             small_sanitize_log_counters);
       }
       std::memcpy(destination, readback.mapped_data[read_index], written_length);
+      // This path writes the resolve result into guest memory from the CPU, so nothing told the
+      // shared-memory mirror (which is what textures are uploaded from) that the range changed.
+      // Without this the freshly resolved bytes are invisible: the half-resolution atmosphere mask
+      // at 1F6B0000 stayed all zero for the sampling passes even though the resolve had filled it.
+      if (written_length && REXCVAR_GET(vulkan_rottr_resolve_range_written)) {
+        shared_memory_->RangeWrittenByGpu(written_address, written_length);
+      }
+      // ROTTR 1F6B0000 producer probe (diagnostic only): every frame resolves the HDR composition
+      // surface into this half-resolution 8-bit buffer, yet the atmosphere passes fetch the same
+      // address as 640x360 k_16_16_16_16 and read it as empty. Dump exactly what the resolve left
+      // behind, so the missing-mask question becomes a data question.
+      if (REXCVAR_GET(vulkan_rottr_probe_1f6b0)) {
+        constexpr uint32_t kProbeMaskBase = 0x1F6B0000;
+        constexpr uint32_t kProbeMaskBytes = 640 * 360 * 4;
+        if (written_address <= kProbeMaskBase &&
+            uint64_t(written_address) + written_length >= kProbeMaskBase + kProbeMaskBytes) {
+          static uint32_t probe_mask_dumps = 0;
+          if (probe_mask_dumps < 4) {
+            const uint8_t* const mask_bytes = destination + (kProbeMaskBase - written_address);
+            std::vector<uint8_t> mask_rgb(size_t(640) * 360 * 3);
+            uint64_t mask_sums[4] = {};
+            uint64_t mask_nonzero = 0, mask_pixels = 0;
+            uint8_t mask_min[4] = {255, 255, 255, 255}, mask_max[4] = {};
+            for (size_t mask_pixel = 0; mask_pixel < size_t(640) * 360; ++mask_pixel) {
+              const uint8_t* const mask_texel = mask_bytes + mask_pixel * 4;
+              const bool mask_any = (mask_texel[0] | mask_texel[1] | mask_texel[2] | mask_texel[3]);
+              mask_nonzero += mask_any;
+              ++mask_pixels;
+              for (uint32_t mask_channel = 0; mask_channel < 4; ++mask_channel) {
+                mask_sums[mask_channel] += mask_texel[mask_channel];
+                mask_min[mask_channel] = std::min(mask_min[mask_channel], mask_texel[mask_channel]);
+                mask_max[mask_channel] = std::max(mask_max[mask_channel], mask_texel[mask_channel]);
+              }
+              mask_rgb[mask_pixel * 3] = mask_texel[0];
+              mask_rgb[mask_pixel * 3 + 1] = mask_texel[1];
+              mask_rgb[mask_pixel * 3 + 2] = mask_texel[2];
+            }
+            char mask_path[160];
+            std::snprintf(mask_path, sizeof(mask_path),
+                          "/mnt/d/Codex/rottr-nx-port/out/pc_runs/rottr_1f6b0_linear_%u.ppm",
+                          probe_mask_dumps);
+            std::ofstream mask_image(mask_path, std::ios::binary | std::ios::trunc);
+            if (mask_image) {
+              mask_image << "P6\n640 360\n255\n";
+              mask_image.write(reinterpret_cast<const char*>(mask_rgb.data()),
+                               std::streamsize(mask_rgb.size()));
+            }
+            ++probe_mask_dumps;
+            REXGPU_INFO("[ROTTR 1F6B0 producer] n={} dest={:08X} len={} nonzero={:.2f}% "
+                        "mean={:.1f}/{:.1f}/{:.1f}/{:.1f} min={}/{}/{}/{} max={}/{}/{}/{} "
+                        "image={}",
+                        probe_mask_dumps, written_address, written_length,
+                        100.0 * double(mask_nonzero) / double(mask_pixels),
+                        double(mask_sums[0]) / double(mask_pixels),
+                        double(mask_sums[1]) / double(mask_pixels),
+                        double(mask_sums[2]) / double(mask_pixels),
+                        double(mask_sums[3]) / double(mask_pixels), mask_min[0], mask_min[1],
+                        mask_min[2], mask_min[3], mask_max[0], mask_max[1], mask_max[2],
+                        mask_max[3], mask_path);
+          }
+        }
+      }
       // The compute copy shader path (VulkanRenderTargetCache::Resolve) invalidates the textures
       // covering the destination; this path has to do the same, otherwise a texture whose guest
       // bytes were just rewritten keeps its old host image and the guest samples stale pixels.
