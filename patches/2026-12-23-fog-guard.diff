@@ -1,0 +1,532 @@
+diff --git a/sdk/src/graphics/vulkan/command_processor.cpp b/sdk/src/graphics/vulkan/command_processor.cpp
+index 56b2297..b136240 100644
+--- a/sdk/src/graphics/vulkan/command_processor.cpp
++++ b/sdk/src/graphics/vulkan/command_processor.cpp
+@@ -84,9 +84,16 @@ REXCVAR_DEFINE_INT32(vulkan_rottr_skip_ps_after_frames, 0, "GPU/Vulkan",
+ REXCVAR_DEFINE_DOUBLE(vulkan_rottr_chain_probe_s, -1.0, "GPU/Vulkan",
+                       "Diagnostic only: in one frame after this many seconds, read back the "
+                       "0x388 composition target after each full-screen pass");
++REXCVAR_DEFINE_DOUBLE(vulkan_rottr_hdr_chain_s, -1.0, "GPU/Vulkan",
++                      "Diagnostic only: in one frame after this many seconds, read back the "
++                      "1280-wide 2_10_10_10_FLOAT composition target after selected draws");
+ REXCVAR_DEFINE_DOUBLE(vulkan_rottr_drop_tile_copy_388_s, -1.0, "GPU/Vulkan",
+                       "Diagnostic only: drop EDRAM tile-copy draws into 0x388 after this many "
+                       "seconds, to test whether they are what paints the frame white");
++REXCVAR_DEFINE_BOOL(vulkan_rottr_skip_empty_fog_pass, true, "GPU/Vulkan",
++                    "Rise of the Tomb Raider: drop the depth fog pass while its half-resolution "
++                    "atmosphere mask is completely empty, since its constant fallback floods the "
++                    "HDR composition surface");
+ REXCVAR_DEFINE_DOUBLE(vulkan_rottr_resolve_content_probe_s, -1.0, "GPU/Vulkan",
+                       "Diagnostic only: after this many seconds, log the guest content a resolve "
+                       "readback leaves behind (the CPU side of every resolved texture)");
+@@ -307,6 +314,35 @@ REXCVAR_DEFINE_INT32(vulkan_rottr_small_resolve_max_size, 0x40000, "GPU/Vulkan",
+                      "Largest resolve write, in bytes, treated as a small buffer")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload)
+     .range(0x100, 0x400000);
++// ROTTR: comma-separated shader hashes whose SPIR-V, ucode and disassembly are written to
++// out/pc_runs/dump_<hash>.{spv,ucode.bin,ucode.txt} the first time they are translated.
++REXCVAR_DEFINE_STRING(vulkan_rottr_dump_shader_hashes, "", "GPU/Vulkan",
++                      "ROTTR: comma-separated shader hashes to dump SPIR-V and ucode for")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++// ROTTR: list every distinct pixel shader that draws into one EDRAM base (in tiles), with its texture
++// fetches, so the pass that paints a visible artefact can be named instead of guessed at.
++REXCVAR_DEFINE_INT32(vulkan_rottr_log_draws_to_base, -1, "GPU/Vulkan",
++                     "ROTTR: log distinct draws into this EDRAM base, in tiles (-1 = off)")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload)
++    .range(-1, 0x7FFF);
++// ROTTR: comma-separated pixel shader hashes whose draws are skipped, for ablation of the
++// full-screen passes that compose the final image.
++REXCVAR_DEFINE_STRING(vulkan_rottr_skip_ps_hashes, "", "GPU/Vulkan",
++                      "ROTTR: comma-separated pixel shader hashes to skip (diagnostic)")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++// ROTTR: zero the small glare/bloom sources right before the additive upsample that whitens the
++// frame, so the contribution of that upsample can be judged in isolation.
++REXCVAR_DEFINE_BOOL(vulkan_rottr_zero_bloom_sources, false, "GPU/Vulkan",
++                    "ROTTR: zero the glare source buffers before the additive upsample (diagnostic)")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++// ROTTR: read the glare chain's EDRAM surfaces back as images at the additive upsample.
++REXCVAR_DEFINE_BOOL(vulkan_rottr_capture_glare_sources, false, "GPU/Vulkan",
++                    "ROTTR: capture the glare chain EDRAM surfaces (diagnostic)")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++// ROTTR: decode the resolved depth buffer used by the additive light-volume passes.
++REXCVAR_DEFINE_BOOL(vulkan_rottr_dump_depth_float, false, "GPU/Vulkan",
++                    "ROTTR: log and save the resolved depth buffer as floats (diagnostic)")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+ 
+ REXCVAR_DEFINE_BOOL(vulkan_readback_memexport, false, "GPU/Vulkan",
+                     "Read data written by memory export in shaders on the CPU")
+@@ -2753,7 +2789,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+                                    dump_addresses[dump_index], double(dump_sums[0]) / dump_sampled,
+                                    double(dump_sums[1]) / dump_sampled,
+                                    double(dump_sums[2]) / dump_sampled);
+-          if ((dump_index < 2 || dump_index == 5) && dump_samples % 3 == 0) {
++          if ((dump_index < 2 || dump_index == 2 || dump_index == 5) && dump_samples % 3 == 0) {
+             std::snprintf(dump_path, sizeof(dump_path),
+                           "/mnt/d/Codex/rottr-nx-port/out/pc_runs/rottr_fb_%u_%s.ppm", dump_samples,
+                           kDumpNames[dump_index]);
+@@ -4784,6 +4820,41 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+       }
+     }
+   }
++  // Rise of the Tomb Raider: the depth fog pass samples a half-resolution atmosphere mask at
++  // 1F6B0000, and when that mask is empty the shader falls back to a constant 16.0 pushed into
++  // a near-zero alpha, which the "src + dst * SRC_ALPHA" blend turns into a flat 16.0 across
++  // the whole 1280-wide HDR composition surface. Drop the draw while the mask has no content.
++  if (REXCVAR_GET(vulkan_rottr_skip_empty_fog_pass) && pixel_shader &&
++      pixel_shader->ucode_data_hash() == UINT64_C(0x6552BFF0A8D3AC16)) {
++    constexpr uint32_t kRottrFogMaskAddress = 0x1F6B0000;
++    constexpr uint32_t kRottrFogMaskBytes = 640 * 360 * 8;
++    static uint32_t rottr_fog_guard_frame = UINT32_MAX;
++    static bool rottr_fog_guard_empty = false;
++    if (rottr_fog_guard_frame != frame_current_) {
++      rottr_fog_guard_frame = frame_current_;
++      const bool mask_readable =
++          shared_memory_->RequestRange(kRottrFogMaskAddress, kRottrFogMaskBytes);
++      const uint8_t* const mask_bytes =
++          mask_readable ? shared_memory_->TranslatePhysicalReadOnly(kRottrFogMaskAddress)
++                        : nullptr;
++      uint32_t mask_nonzero = 0;
++      for (uint32_t offset = 0; mask_bytes && offset < kRottrFogMaskBytes; offset += 4096) {
++        mask_nonzero += mask_bytes[offset] != 0;
++      }
++      // A real atmosphere mask covers most of the frame, so only a handful of non-zero samples
++      // means the buffer was never filled for this state (menu, attract loop, scene change).
++      rottr_fog_guard_empty = !mask_bytes || mask_nonzero <= 4;
++    }
++    if (rottr_fog_guard_empty) {
++      static uint32_t rottr_fog_guard_logged = 0;
++      if (rottr_fog_guard_logged < 3) {
++        ++rottr_fog_guard_logged;
++        REXGPU_INFO("[ROTTR fog guard] frame={} skipped the fog pass, mask at {:08X} is empty",
++                    frame_current_, kRottrFogMaskAddress);
++      }
++      return true;
++    }
++  }
+   // Diagnostic only: keep only the first N draws of a frame into one EDRAM base and drop the rest,
+   // so a post-processing chain that paints the frame white can be bisected pass by pass.
+   {
+@@ -4807,9 +4878,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+           if (skip_draw_logged < 4) {
+             ++skip_draw_logged;
+             REXGPU_INFO(
+-                "[ROTTR skip draw] frame={} draw={} base={:03X} ps={:016X} idx={} dropped and later",
++                "[ROTTR skip draw] frame={} draw={} base={:03X} ps={:016X} idx={} mask={:04X} "
++                "blend={:08X} vs={:016X} dropped and later",
+                 frame_current_, skip_draw_count, skip_draw_target,
+-                pixel_shader ? pixel_shader->ucode_data_hash() : UINT64_C(0), index_count);
++                pixel_shader ? pixel_shader->ucode_data_hash() : UINT64_C(0), index_count,
++                regs.Get<reg::RB_COLOR_MASK>().value,
++                regs.Get<reg::RB_BLENDCONTROL>(reg::RB_BLENDCONTROL::rt_register_indices[0]).value,
++                vertex_shader ? vertex_shader->ucode_data_hash() : UINT64_C(0));
+           }
+           return true;
+         }
+@@ -5011,6 +5086,170 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+       }
+     }
+   }
++  // ROTTR: name the distinct passes that draw into one EDRAM base, with what they sample.
++  if (pixel_shader) {
++    const std::string skip_ps_spec = REXCVAR_GET(vulkan_rottr_skip_ps_hashes);
++    if (!skip_ps_spec.empty()) {
++      const uint64_t skip_ps_hash = pixel_shader->ucode_data_hash();
++      size_t skip_pos = 0;
++      while (skip_pos < skip_ps_spec.size()) {
++        size_t skip_end = skip_ps_spec.find(',', skip_pos);
++        if (skip_end == std::string::npos) {
++          skip_end = skip_ps_spec.size();
++        }
++        const std::string skip_token = skip_ps_spec.substr(skip_pos, skip_end - skip_pos);
++        const uint64_t skip_target = std::strtoull(skip_token.c_str(), nullptr, 16);
++        if (skip_target && skip_target == skip_ps_hash) {
++          static const bool skip_ps_log_once = [] {
++            REXGPU_INFO("[ROTTR skip ps] rotating in skipped pass list");
++            return true;
++          }();
++          (void)skip_ps_log_once;
++          return true;
++        }
++        skip_pos = skip_end + 1;
++      }
++    }
++  }
++  if (pixel_shader) {
++    const int32_t log_draws_base = REXCVAR_GET(vulkan_rottr_log_draws_to_base);
++    if (log_draws_base >= 0) {
++      const auto log_color_info =
++          regs.Get<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::rt_register_indices[0]);
++      const uint32_t log_base = uint32_t(log_color_info.color_base) |
++                                (uint32_t(log_color_info.color_base_bit_11) << 11);
++      if (log_base == uint32_t(log_draws_base)) {
++        static std::array<uint64_t, 128> log_seen_hashes = {};
++        static uint32_t log_seen_count = 0;
++        const uint64_t log_hash = pixel_shader->ucode_data_hash();
++        bool log_known = false;
++        for (uint32_t log_index = 0; log_index < log_seen_count; ++log_index) {
++          if (log_seen_hashes[log_index] == log_hash) {
++            log_known = true;
++            break;
++          }
++        }
++        if (!log_known && log_seen_count < log_seen_hashes.size()) {
++          log_seen_hashes[log_seen_count] = log_hash;
++          ++log_seen_count;
++          const auto log_surface_info = regs.Get<reg::RB_SURFACE_INFO>();
++          std::string log_fetch_line;
++          for (uint32_t log_tf = 0; log_tf < 3; ++log_tf) {
++            const xenos::xe_gpu_texture_fetch_t log_fetch = regs.GetTextureFetch(log_tf);
++            log_fetch_line += fmt::format(" tf{}={:08X}/t{}/f{}/{}x{}", log_tf,
++                                          log_fetch.base_address << 12,
++                                          uint32_t(log_fetch.type), uint32_t(log_fetch.format),
++                                          log_fetch.size_2d.width + 1,
++                                          log_fetch.size_2d.height + 1);
++          }
++          REXGPU_INFO("[ROTTR draws to base] n={} base={:03X} ps={:016X} fmt={} pitch={} idx={}{}",
++                      log_seen_count, log_base, log_hash, uint32_t(log_color_info.color_format),
++                      log_surface_info.surface_pitch, index_count, log_fetch_line);
++        }
++      }
++    }
++  }
++  if (pixel_shader && REXCVAR_GET(vulkan_rottr_dump_depth_float) &&
++      pixel_shader->ucode_data_hash() == UINT64_C(0xB5D5BB855BDFA702)) {
++    // ROTTR diagnostic: the additive light-volume passes saturate the frame, and they integrate over
++    // the resolved depth.  Log the depth buffer's decoded float statistics and save it as a PGM so a
++    // saturated (all-1) depth can be told from a plausible one.
++    static uint32_t depth_float_dumps = 0;
++    if (depth_float_dumps < 2) {
++      ++depth_float_dumps;
++      const uint8_t* const depth_bytes = memory_->TranslatePhysical(0x1EDA0000);
++      if (depth_bytes) {
++        constexpr uint32_t kDepthWidth = 1280;
++        constexpr uint32_t kDepthHeight = 720;
++        float depth_min = 1e30f;
++        float depth_max = -1e30f;
++        double depth_sum = 0.0;
++        uint64_t depth_count = 0;
++        uint32_t depth_saturated = 0;
++        uint32_t depth_nonzero = 0;
++        uint32_t depth_sample0 = 0;
++        uint32_t depth_sample1 = 0;
++        std::vector<uint8_t> depth_grey(size_t(kDepthWidth) * kDepthHeight);
++        for (uint32_t depth_y = 0; depth_y < kDepthHeight; ++depth_y) {
++          for (uint32_t depth_x = 0; depth_x < kDepthWidth; ++depth_x) {
++            const size_t depth_offset = (size_t(depth_y) * kDepthWidth + depth_x) * 4;
++            uint32_t depth_word;
++            std::memcpy(&depth_word, depth_bytes + depth_offset, sizeof(depth_word));
++            if (depth_nonzero == 0 && depth_word != 0) depth_sample0 = depth_word;
++            if (depth_nonzero == 1 && depth_word != 0) depth_sample1 = depth_word;
++            if (depth_word != 0) ++depth_nonzero;
++            // Xenos resolves depth as packed D24S8, so decode the low 24 bits, not as float32.
++            const float depth_value = float(depth_word & 0xFFFFFFu) / 16777215.0f;
++            if (depth_value < depth_min) depth_min = depth_value;
++            if (depth_value > depth_max) depth_max = depth_value;
++            if (depth_value >= 0.999f) ++depth_saturated;
++            depth_sum += double(depth_value);
++            ++depth_count;
++            depth_grey[size_t(depth_y) * kDepthWidth + depth_x] =
++                uint8_t(std::lround(std::clamp(depth_value, 0.0f, 1.0f) * 255.0f));
++          }
++        }
++        REXGPU_INFO(
++            "[ROTTR depth float] n={} d24s8 min={:.4f} max={:.4f} mean={:.4f} saturated={:.2f}% "
++            "nonzero={:.2f}% w0={:08X} w1={:08X}",
++            depth_float_dumps, double(depth_min), double(depth_max), depth_sum / double(depth_count),
++            100.0 * double(depth_saturated) / double(depth_count),
++            100.0 * double(depth_nonzero) / double(depth_count), depth_sample0, depth_sample1);
++        char depth_path[160];
++        std::snprintf(depth_path, sizeof(depth_path),
++                      "/mnt/d/Codex/rottr-nx-port/out/pc_runs/rottr_depth_1eda_%u.pgm",
++                      depth_float_dumps);
++        std::ofstream depth_file(depth_path, std::ios::binary | std::ios::trunc);
++        if (depth_file) {
++          depth_file << "P5\n" << kDepthWidth << ' ' << kDepthHeight << "\n255\n";
++          depth_file.write(reinterpret_cast<const char*>(depth_grey.data()),
++                           std::streamsize(depth_grey.size()));
++        }
++      }
++    }
++  }
++  if (pixel_shader && REXCVAR_GET(vulkan_rottr_capture_glare_sources) &&
++      pixel_shader->ucode_data_hash() == UINT64_C(0xA8A5B1A4BD84B33F)) {
++    // ROTTR diagnostic: the additive upsample whitens the frame; read the glare chain's EDRAM
++    // surfaces back as images so a white source can be told from a white conversion.
++    static uint32_t glare_captures = 0;
++    if (glare_captures < 2) {
++      if (glare_captures == 0) {
++        render_target_cache_->ResetDiagnosticColorCaptures();
++      }
++      ++glare_captures;
++      REXGPU_INFO("[ROTTR glare capture] {} 658/688 before additive upsample", glare_captures);
++      render_target_cache_->CaptureDiagnosticColorAttachment(0x658, 3, true, true);
++      render_target_cache_->CaptureDiagnosticColorAttachment(0x688, 4, true, true);
++    }
++  }
++  if (pixel_shader && REXCVAR_GET(vulkan_rottr_zero_bloom_sources) &&
++      pixel_shader->ucode_data_hash() == UINT64_C(0xA8A5B1A4BD84B33F)) {
++    // ROTTR diagnostic: the additive upsample of the 320x180 / 80x48 glare buffers turns the whole
++    // composition white, and those buffers are fed back through their own resolves, so a single
++    // white seed persists.  Zero them just before the upsample to see what the frame looks like
++    // without the glare contribution at all.
++    static uint32_t zero_bloom_hits = 0;
++    if (zero_bloom_hits < 1000000) {
++      ++zero_bloom_hits;
++      uint8_t* blend_small = memory_->TranslatePhysical(0x1D690000);
++      if (blend_small) {
++        std::memset(blend_small, 0, 320 * 184 * 4);
++      }
++      uint8_t* glare_small = memory_->TranslatePhysical(0x1D6CC000);
++      if (glare_small) {
++        std::memset(glare_small, 0, 80 * 48 * 4);
++      }
++      uint8_t* temporal_small = memory_->TranslatePhysical(0x1D6D2000);
++      if (temporal_small) {
++        std::memset(temporal_small, 0, 24 * 16 * 4);
++      }
++      if (zero_bloom_hits <= 3 || (zero_bloom_hits % 200) == 0) {
++        REXGPU_INFO("[ROTTR zero bloom sources] {} small={} glare={}", zero_bloom_hits,
++                    blend_small != nullptr, glare_small != nullptr);
++      }
++    }
++  }
+   if (REXCVAR_GET(vulkan_submission_diagnostics) &&
+       REXCVAR_GET(vulkan_rottr_skip_bfb0155e_color_grading_diagnostic) && pixel_shader &&
+       pixel_shader->ucode_data_hash() == UINT64_C(0xBFB0155E0F96EC1E)) {
+@@ -5428,6 +5667,35 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+     }
+   }
+ 
++  // ROTTR: the depth fog pass floods the HDR surface with a constant when its mask sample reads
++  // as <= 0, so print the constants that actually select that branch.
++  if (pixel_shader && pixel_shader->ucode_data_hash() == UINT64_C(0x6552BFF0A8D3AC16)) {
++    static uint64_t rottr_fog_const_counter = 0;
++    const uint64_t rottr_fog_const_index = rottr_fog_const_counter++;
++    if (rottr_fog_const_index % 400 == 0 && rottr_fog_const_index / 400 < 10) {
++      REXGPU_INFO(
++          "[ROTTR fog const] n={} frame={} draw={} c26={}/{}/{}/{} c132={}/{}/{}/{} "
++          "c254={}/{}/{}/{} c255={}/{}/{}/{}",
++          rottr_fog_const_index, frame_current_, index_count,
++          regs.Get<float>(XE_GPU_REG_SHADER_CONSTANT_256_X + 26 * 4),
++          regs.Get<float>(XE_GPU_REG_SHADER_CONSTANT_256_X + 26 * 4 + 1),
++          regs.Get<float>(XE_GPU_REG_SHADER_CONSTANT_256_X + 26 * 4 + 2),
++          regs.Get<float>(XE_GPU_REG_SHADER_CONSTANT_256_X + 26 * 4 + 3),
++          regs.Get<float>(XE_GPU_REG_SHADER_CONSTANT_256_X + 132 * 4),
++          regs.Get<float>(XE_GPU_REG_SHADER_CONSTANT_256_X + 132 * 4 + 1),
++          regs.Get<float>(XE_GPU_REG_SHADER_CONSTANT_256_X + 132 * 4 + 2),
++          regs.Get<float>(XE_GPU_REG_SHADER_CONSTANT_256_X + 132 * 4 + 3),
++          regs.Get<float>(XE_GPU_REG_SHADER_CONSTANT_256_X + 254 * 4),
++          regs.Get<float>(XE_GPU_REG_SHADER_CONSTANT_256_X + 254 * 4 + 1),
++          regs.Get<float>(XE_GPU_REG_SHADER_CONSTANT_256_X + 254 * 4 + 2),
++          regs.Get<float>(XE_GPU_REG_SHADER_CONSTANT_256_X + 254 * 4 + 3),
++          regs.Get<float>(XE_GPU_REG_SHADER_CONSTANT_256_X + 255 * 4),
++          regs.Get<float>(XE_GPU_REG_SHADER_CONSTANT_256_X + 255 * 4 + 1),
++          regs.Get<float>(XE_GPU_REG_SHADER_CONSTANT_256_X + 255 * 4 + 2),
++          regs.Get<float>(XE_GPU_REG_SHADER_CONSTANT_256_X + 255 * 4 + 3));
++    }
++  }
++
+   if (pixel_shader && vertex_shader &&
+       vertex_shader->ucode_data_hash() == UINT64_C(0x5CA025FD8C0D0B79) &&
+       pixel_shader->ucode_data_hash() == UINT64_C(0xBBC4144B639E10C8)) {
+@@ -6411,6 +6679,51 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+     }
+   }
+ 
++  // ROTTR HDR chain probe (diagnostic only): read back the 1280-wide 2_10_10_10_FLOAT (stored as
++  // 16_16_16_16) composition target after selected draws of one frame, so the pass that leaves the
++  // whole surface at a large constant instead of the scene can be named.
++  {
++    const double hdr_chain_after = REXCVAR_GET(vulkan_rottr_hdr_chain_s);
++    if (hdr_chain_after >= 0.0) {
++      static const std::chrono::steady_clock::time_point hdr_origin =
++          std::chrono::steady_clock::now();
++      static constexpr uint32_t kHdrSlots[8] = {24, 25, 26, 27, 28, 29, 30, 31};
++      static uint32_t hdr_draws = 0;
++      static uint32_t hdr_slot = 0;
++      static bool hdr_done = false;
++      const double hdr_elapsed =
++          std::chrono::duration<double>(std::chrono::steady_clock::now() - hdr_origin).count();
++      const auto hdr_color_info = regs.Get<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::rt_register_indices[0]);
++      const uint32_t hdr_base = uint32_t(hdr_color_info.color_base) |
++                                (uint32_t(hdr_color_info.color_base_bit_11) << 11);
++      const auto hdr_surface_info = regs.Get<reg::RB_SURFACE_INFO>();
++      if (!hdr_done && hdr_elapsed >= hdr_chain_after && hdr_base == 0x388 &&
++          uint32_t(hdr_color_info.color_format) == 12 &&
++          hdr_surface_info.surface_pitch == 1280) {
++        if (hdr_draws == 0) {
++          render_target_cache_->ResetDiagnosticColorCaptures();
++        }
++        if (hdr_slot < 8 && hdr_draws == kHdrSlots[hdr_slot]) {
++          render_target_cache_->CaptureDiagnosticColorAttachment(0x388, hdr_slot, true, true);
++          REXGPU_INFO("[ROTTR hdr chain] slot={} draw={} t={:.1f} ps={:016X} vs={:016X} idx={} "
++                      "mask={:04X} blend={:08X} vp={}x{}",
++                      hdr_slot, hdr_draws, hdr_elapsed,
++                      pixel_shader ? pixel_shader->ucode_data_hash() : UINT64_C(0),
++                      vertex_shader ? vertex_shader->ucode_data_hash() : UINT64_C(0), index_count,
++                      regs.Get<reg::RB_COLOR_MASK>().value,
++                      regs.Get<reg::RB_BLENDCONTROL>(reg::RB_BLENDCONTROL::rt_register_indices[0])
++                          .value,
++                      viewport_info.xy_extent[0], viewport_info.xy_extent[1]);
++          ++hdr_slot;
++        }
++        ++hdr_draws;
++        if (hdr_slot >= 8) {
++          hdr_done = true;
++        }
++      }
++    }
++  }
++
+   // ROTTR tile-copy trap (diagnostic only): EDRAM tile-copy draws into the composition target
+   // carry no pixel shader and a single index. Count colour-writing and depth-only ones apart,
+   // because only the colour-writing ones can paint the frame white.
+@@ -6673,6 +6986,41 @@ bool VulkanCommandProcessor::IssueCopy() {
+                                          written_address, written_length);
+   }
+ 
++  // ROTTR: an EDRAM copy or clear is what leaves the 1280-wide HDR composition surface of 0x388 at
++  // a flat 16.0, wiping the scene composed just before it - name the operation.
++  {
++    static uint32_t rottr_copy_op_count = 0;
++    if (rottr_copy_op_count < 60) {
++      const RegisterFile& copy_regs = *register_file_;
++      const auto copy_control = copy_regs.Get<reg::RB_COPY_CONTROL>();
++      const auto copy_surface_info = copy_regs.Get<reg::RB_SURFACE_INFO>();
++      const uint32_t copy_src_slot =
++          copy_control.copy_src_select < xenos::kMaxColorRenderTargets
++              ? uint32_t(copy_control.copy_src_select)
++              : 0;
++      const auto copy_color_info =
++          copy_regs.Get<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::rt_register_indices[copy_src_slot]);
++      const uint32_t copy_base = uint32_t(copy_color_info.color_base) |
++                                 (uint32_t(copy_color_info.color_base_bit_11) << 11);
++      if (copy_base == 0x388) {
++        ++rottr_copy_op_count;
++        const auto copy_dest_info = copy_regs.Get<reg::RB_COPY_DEST_INFO>();
++        REXGPU_INFO("[ROTTR copy op] n={} frame={} base={:03X} pitch={} fmt={} msaa={} "
++                    "copy_command={} color_clear={} depth_clear={} src_select={} "
++                    "clear={:08X}/{:08X} dest_fmt={} dest_base={:08X}",
++                    rottr_copy_op_count, frame_current_, copy_base,
++                    copy_surface_info.surface_pitch, uint32_t(copy_color_info.color_format),
++                    uint32_t(copy_surface_info.msaa_samples),
++                    uint32_t(copy_control.copy_command), uint32_t(copy_control.color_clear_enable),
++                    uint32_t(copy_control.depth_clear_enable),
++                    uint32_t(copy_control.copy_src_select),
++                    copy_regs[XE_GPU_REG_RB_COLOR_CLEAR], copy_regs[XE_GPU_REG_RB_COLOR_CLEAR_LO],
++                    uint32_t(copy_dest_info.copy_dest_format),
++                    copy_regs[XE_GPU_REG_RB_COPY_DEST_BASE]);
++      }
++    }
++  }
++
+   return IssueCopy_ReadbackResolvePath();
+ }
+ 
+diff --git a/sdk/src/graphics/vulkan/render_target_cache.cpp b/sdk/src/graphics/vulkan/render_target_cache.cpp
+index d5d9a8a..fa5ec5a 100644
+--- a/sdk/src/graphics/vulkan/render_target_cache.cpp
++++ b/sdk/src/graphics/vulkan/render_target_cache.cpp
+@@ -60,6 +60,14 @@ REXCVAR_DEFINE_BOOL(vulkan_rottr_all_targets_probe, false, "GPU",
+ REXCVAR_DEFINE_INT32(vulkan_rottr_all_targets_base, -1, "GPU",
+                      "ROTTR: restrict vulkan_rottr_all_targets_probe to this EDRAM base, in tiles")
+     .range(-1, 0x7FFF);
++// ROTTR: the final composite's tf0 points at guest memory that only depth resolves write to, so the
++// "scene" it tone maps is a resolved depth buffer. Dropping the depth resolves tells whether a
++// colour copy into the same range then survives (and the picture becomes a scene) or whether the
++// range is written by the depth resolve alone.
++REXCVAR_DEFINE_BOOL(vulkan_rottr_skip_depth_resolve, false, "GPU/Vulkan",
++                    "ROTTR: diagnostic - drop resolves that copy depth, to test who owns their "
++                    "destination range")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+ 
+ // DEFINE_string(
+ //     render_target_path_vulkan, "",
+@@ -1220,6 +1228,18 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
+   if (!resolve_info.coordinate_info.width_div_8 || !resolve_info.height_div_8) {
+     return true;
+   }
++  if (REXCVAR_GET(vulkan_rottr_skip_depth_resolve) && resolve_info.IsCopyingDepth()) {
++    static uint32_t skipped_depth_resolves = 0;
++    if (skipped_depth_resolves < 8) {
++      ++skipped_depth_resolves;
++      REXGPU_INFO("[ROTTR skip depth resolve] {} dest={:08X} fmt={} extent={}x{}", 
++                  skipped_depth_resolves, resolve_info.copy_dest_base,
++                  uint32_t(resolve_info.copy_dest_info.copy_dest_format),
++                  resolve_info.coordinate_info.width_div_8 * 8,
++                  resolve_info.height_div_8 * 8);
++    }
++    return true;
++  }
+   if (diagnostic_enabled_ && resolve_info.copy_dest_base == 0x1F6B0000 &&
+       resolve_info.coordinate_info.width_div_8 * 8 == 640 &&
+       resolve_info.height_div_8 * 8 == 360) {
+@@ -2221,6 +2241,45 @@ void VulkanRenderTargetCache::LogDiagnosticColorAttachmentReadback() {
+       nonzero_rgb += rgba[0] || rgba[1] || rgba[2];
+       nonzero_alpha += rgba[3] != 0;
+     }
++    // ROTTR: a floating point target clamps to white in the 8-bit statistics above, which hides
++    // whether the pass that filled it is over bright or just fine. Report the raw values too.
++    if (format == VK_FORMAT_R16G16B16A16_SFLOAT ||
++        format == VK_FORMAT_R16G16B16A16_UNORM) {
++      double raw_sum[3]{};
++      float raw_min[3] = {1.0e30f, 1.0e30f, 1.0e30f};
++      float raw_max[3] = {-1.0e30f, -1.0e30f, -1.0e30f};
++      uint64_t raw_count = 0;
++      for (uint64_t pixel = 0; pixel < pixel_count; pixel += 23) {
++        for (uint32_t channel = 0; channel < 3; ++channel) {
++          float component;
++          if (format == VK_FORMAT_R16G16B16A16_UNORM) {
++            uint16_t value;
++            std::memcpy(&value, data + pixel * bytes_per_pixel + channel * 2, sizeof(value));
++            component = float(uint32_t(value)) / 65535.0f;
++          } else {
++            uint16_t value;
++            std::memcpy(&value, data + pixel * bytes_per_pixel + channel * 2, sizeof(value));
++            component = rex::xenos_half_to_float(value);
++            if (!std::isfinite(component)) continue;
++          }
++          raw_sum[channel] += double(component);
++          raw_min[channel] = std::min(raw_min[channel], component);
++          raw_max[channel] = std::max(raw_max[channel], component);
++        }
++        ++raw_count;
++      }
++      if (raw_count) {
++        REXGPU_INFO("[ROTTR hdr stats] sample={} base={:03X} {}x{} fmt={} raw_mean={:.3f}/{:.3f}/"
++                    "{:.3f} raw_min={:.3f}/{:.3f}/{:.3f} raw_max={:.3f}/{:.3f}/{:.3f}",
++                    sample, diagnostic_color_readback_slot_bases_[sample],
++                    diagnostic_color_readback_slot_width_[sample],
++                    diagnostic_color_readback_slot_height_[sample], uint32_t(format),
++                    raw_sum[0] / double(raw_count), raw_sum[1] / double(raw_count),
++                    raw_sum[2] / double(raw_count), double(raw_min[0]), double(raw_min[1]),
++                    double(raw_min[2]), double(raw_max[0]), double(raw_max[1]),
++                    double(raw_max[2]));
++      }
++    }
+     const uint64_t center = (uint64_t(diagnostic_color_readback_slot_height_[sample] / 2) *
+                              diagnostic_color_readback_slot_width_[sample] +
+                              diagnostic_color_readback_slot_width_[sample] / 2) *
+@@ -2669,6 +2728,22 @@ RenderTargetCache::RenderTarget* VulkanRenderTargetCache::CreateRenderTarget(Ren
+     return nullptr;
+   }
+ 
++  // ROTTR: one EDRAM base is used with several colour formats in a single frame; log every distinct
++  // render target image created for the composition bases so the aliasing behaviour is visible.
++  if (!key.is_depth && (key.base_tiles == 904 || key.base_tiles == 720)) {
++    static uint32_t rottr_rt_created = 0;
++    if (rottr_rt_created < 40) {
++      ++rottr_rt_created;
++      REXGPU_INFO(
++          "[ROTTR rt created] n={} base={} pitch_tiles={} msaa={} guest_fmt={} vk_fmt={} "
++          "transfer_fmt={} extent={}x{}",
++          rottr_rt_created, uint32_t(key.base_tiles), uint32_t(key.pitch_tiles_at_32bpp),
++          uint32_t(key.msaa_samples), uint32_t(key.GetColorFormat()),
++          uint32_t(image_create_info.format), uint32_t(transfer_format), key.GetWidth(),
++          GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples));
++    }
++  }
++
+   // Create the image views.
+ 
+   VkImageViewCreateInfo view_create_info;
