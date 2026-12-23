@@ -185,3 +185,50 @@ atmosphere is untouched.
 cvars: `vulkan_rottr_hdr_chain_s`, `vulkan_rottr_all_targets_probe`, `vulkan_rottr_all_targets_base`,
 `vulkan_rottr_skip_empty_fog_pass`. Log tags: `[ROTTR hdr chain]`, `[ROTTR hdr stats]`, `[ROTTR fog mask]`,
 `[ROTTR fog depth]`, `[ROTTR fog const]`, `[ROTTR fog guard]`, `[ROTTR copy op]`, `[ROTTR rt created]`.
+
+---
+
+## 七、2026-12-23 续：这块遮罩到底喂给了谁（中）
+
+`--vulkan_rottr_log_draws_to_base=904` 跑 215 s 得到 **91 条** 不同 ps。同一个地址 `1F6B0000` 被两种格式读：
+`A59C933749039366` / `BF8809C59DB3F666` 按 **f6（8-bit RGBA 640x360，921,600 B）**，而
+`6552BFF0A8D3AC16` / `269861D7E7729649` / `5A17E4555E246566` / `BB2AD53896FFC382` 按 **f26（`16_16_16_16`，1,843,200 B）**。
+与 `1F7A0000` 只隔 `0xF0000`，正好是 8-bit 版的容量 ⇒ 这是**半分辨率暂存池**，64bpp 那一版在本移植里从未被写入。
+
+实验：把守卫放宽成"任何以 f26 采 `1F6B0000` 的 draw，遮罩为空就丢"，跑同一个 215 s 脚本：
+
+| | 原来（只丢雾 pass） | 放宽后（丢全部） |
+|---|---|---|
+| 152–202 s 的纯黑面片 | 出现，暗像素 54.6 % | **消失**，17 % |
+| 画面均值（142–193 s） | 58.7 / 62.4 / 63.3 / 62.1 / 61.5 / 61.3 | **约 16.4**，只剩几何轮廓 |
+| 台灯、泛光、大气 | 正常 | 全部消失 |
+
+结论：**跳过只是止血**。那几条 pass 是大气与体积光的加光，遮罩为空时才会退化成常量 16 或纯黑面片。
+所以最终形态保留窄守卫（`vulkan_rottr_skip_empty_fog_pass=true`），把"全砍"放在
+`vulkan_rottr_skip_empty_fog_samplers`（默认 **false**）里当取证开关。
+
+下一步：在 `IssueCopy()` 里按目标地址过滤，把 4 条写 `1F6B0000` 的 8-bit 解析的源 EDRAM base / 格式打出来，
+判断是"少了一次 64bpp 解析"还是"格式映射把 64bpp 写成了 8-bit"。
+
+## 7. Follow-up, 2026-12-23 (en)
+
+`--vulkan_rottr_log_draws_to_base=904` over 215 s lists **91 distinct pixel shaders**. The same address
+`1F6B0000` is sampled in two formats: `A59C933749039366` / `BF8809C59DB3F666` read it as **f6 (8-bit RGBA
+640x360, 921,600 B)**, while `6552BFF0A8D3AC16` / `269861D7E7729649` / `5A17E4555E246566` /
+`BB2AD53896FFC382` read it as **f26 (`16_16_16_16`, 1,843,200 B)**. The next 640x360 buffer, `1F7A0000`, is
+only `0xF0000` away — exactly the 8-bit capacity — so this is a **half-resolution scratch pool**, and the 64bpp
+version of it is never written in this port.
+
+Experiment: widen the guard to "any draw sampling `1F6B0000` as f26 while the mask is empty".
+
+| | Before (fog pass only) | Widened (everything) |
+|---|---|---|
+| Black quad at 152–202 s | present, 54.6 % dark | **gone**, 17 % |
+| Frame mean (142–193 s) | 58.7 / 62.4 / 63.3 / 62.1 / 61.5 / 61.3 | **≈16.4**, geometry only |
+| Lamp, bloom, atmosphere | normal | all gone |
+
+So skipping is only a tourniquet: those passes carry the atmospheric and volumetric lift, and with an empty mask
+they degrade to a constant 16 or a solid black quad. The narrow guard stays on by default
+(`vulkan_rottr_skip_empty_fog_pass=true`); the wide one is `vulkan_rottr_skip_empty_fog_samplers=false`, a
+diagnostic switch. Next: filter `IssueCopy()` by destination address and print the source EDRAM base and format
+of the four 8-bit resolves, to tell a missing 64bpp resolve from a wrong format mapping.
