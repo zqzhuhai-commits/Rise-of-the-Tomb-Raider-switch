@@ -362,6 +362,12 @@ REXCVAR_DEFINE_STRING(vulkan_rottr_dump_tex_addr, "", "GPU/Vulkan",
 REXCVAR_DEFINE_STRING(vulkan_rottr_dump_tex_ps, "", "GPU/Vulkan",
                       "ROTTR: dump raw bytes of the tf0/tf1 pages of draws using this PS hash")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+// ROTTR: every five seconds, log the byte-level fill state of one guest range ("1B3C0000:65536"), so
+// a UI atlas that the guest is supposed to upload can be watched over the whole run. Byte level, not
+// dword: a page that is two thirds zero bytes can still show 0/4096 "empty" dwords.
+REXCVAR_DEFINE_STRING(vulkan_rottr_watch_tex, "", "GPU/Vulkan",
+                      "ROTTR: periodically log byte fill state of ADDRESS:BYTES in guest memory")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_STRING(vulkan_rottr_dump_shader_hashes, "", "GPU/Vulkan",
                       "ROTTR: comma-separated shader hashes to dump SPIR-V and ucode for")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
@@ -5093,6 +5099,61 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t 
       }
     }
   }
+  // Diagnostic only: sample one guest range every five seconds and log how full it is at byte level.
+  // A UI atlas that never fills means the upload side never reached guest memory; one that fills late
+  // means the draws happen before the data arrives.
+  {
+    const std::string watch_tex = REXCVAR_GET(vulkan_rottr_watch_tex);
+    if (!watch_tex.empty()) {
+      static const std::chrono::steady_clock::time_point watch_tex_origin =
+          std::chrono::steady_clock::now();
+      static int32_t watch_tex_last_bucket = -1;
+      const double watch_tex_elapsed =
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - watch_tex_origin).count();
+      const int32_t watch_tex_bucket = int32_t(watch_tex_elapsed / 5.0);
+      if (watch_tex_bucket != watch_tex_last_bucket) {
+        watch_tex_last_bucket = watch_tex_bucket;
+        const size_t watch_tex_colon = watch_tex.find(':');
+        const uint32_t watch_tex_address =
+            uint32_t(std::strtoul(watch_tex.substr(0, watch_tex_colon).c_str(), nullptr, 16));
+        const uint32_t watch_tex_bytes =
+            watch_tex_colon == std::string::npos
+                ? 65536u
+                : uint32_t(std::strtoul(watch_tex.substr(watch_tex_colon + 1).c_str(), nullptr, 10));
+        const uint8_t* const watch_tex_raw = memory_->TranslatePhysical(watch_tex_address);
+        if (watch_tex_raw && watch_tex_bytes) {
+          constexpr uint32_t kWatchSamples = 4096;
+          uint32_t watch_zero = 0, watch_min = 0xFF, watch_max = 0;
+          uint64_t watch_sum = 0, watch_nonzero_any = 0;
+          for (uint32_t watch_i = 0; watch_i < kWatchSamples; ++watch_i) {
+            const uint32_t watch_index = uint32_t(uint64_t(watch_i) * watch_tex_bytes / kWatchSamples);
+            const uint8_t watch_value = watch_tex_raw[watch_index];
+            watch_zero += watch_value == 0;
+            watch_min = std::min<uint32_t>(watch_min, watch_value);
+            watch_max = std::max<uint32_t>(watch_max, watch_value);
+            watch_sum += watch_value;
+          }
+          // Also look at whole 4-byte texels: a swizzled atlas can be three quarters zero bytes yet
+          // still hold a valid image, so both numbers are reported side by side.
+          uint32_t watch_texel_nonzero = 0;
+          const uint32_t watch_texels = watch_tex_bytes / 4;
+          for (uint32_t watch_i = 0; watch_i < kWatchSamples; ++watch_i) {
+            const uint32_t watch_index =
+                4 * uint32_t(uint64_t(watch_i) * watch_texels / kWatchSamples);
+            watch_texel_nonzero +=
+                (watch_tex_raw[watch_index] | watch_tex_raw[watch_index + 1] |
+                 watch_tex_raw[watch_index + 2] | watch_tex_raw[watch_index + 3]) != 0;
+          }
+          watch_nonzero_any = watch_texel_nonzero;
+          REXGPU_INFO("[ROTTR watch tex] t={:.1f}s addr={:08X} bytes={} bytezero={}/{} "
+                      "min={:02X} max={:02X} mean={:.1f} texelnonzero={}/{}",
+                      watch_tex_elapsed, watch_tex_address, watch_tex_bytes, watch_zero,
+                      kWatchSamples, watch_min, watch_max,
+                      double(watch_sum) / double(kWatchSamples), watch_nonzero_any, kWatchSamples);
+        }
+      }
+    }
+  }
   // Diagnostic only: dump the raw bytes of one guest texture page the first few times a draw samples
   // it. The declared format and endianness decide how a glyph atlas is decoded, and a page that
   // looks "empty" through one interpretation can be a perfectly good atlas through another, so the
@@ -5121,7 +5182,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t 
               (uint32_t(dump_tex_fetch.base_address) << 12) != dump_tex_wanted) {
             continue;
           }
-          if (dump_tex_by_shader && dump_tex_tf > 1) {
+          if (dump_tex_by_shader && dump_tex_tf > 2) {
             continue;
           }
           // An all-ones fetch constant means the guest has not bound this slot yet; dumping it would
