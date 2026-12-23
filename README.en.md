@@ -116,12 +116,36 @@ No game code, XEX, or asset is stored in this repository, and no prebuilt binary
 | `tools/pc-harness/` | The PC debug ring: build script, run scripts, screenshot/statistics helpers used for the render investigation. |
 | `huecos.toml` | 631 code-gap declarations, each validated by codegen. Valid only for the game version above. |
 | `analysis_overrides.toml` | Manual overrides for functions codegen cannot infer. |
-| `patches/` | The 2026-12-22 render fix: full unified diff, the annotated source fragments, SHA-256 of the patched files. |
-| `sdk/` | **Complete** patched copies of the three SDK sources this port modifies (see below). |
+| `patches/` | `2026-12-22-vulkan-rottr.patch` (full unified diff), `2026-12-23-fog-guard.diff` (the fog-pass guard), the annotated source fragments, SHA-256 of the patched files. |
+| `sdk/` | **Complete** patched copies of all 16 SDK sources this port modifies — file by file below. |
 | `docs/` | Build notes, gap analysis, both render status documents, the lab notebook (sections 1–24), a bilingual screenshot index, and the evidence images. |
 | `*-result.json`, `dependencies.lock.json` | Checkpoints left by each pipeline stage (historical, not re-run by CI). |
 
 Not in the repository: game files, the original XEX, code generated from it, build objects, NRO/NSP images, console keys.
+
+### `sdk/` file by file
+
+| File | Purpose |
+|---|---|
+| `sdk/src/graphics/vulkan/command_processor.cpp` | Draw/copy command processor: resolve-writeback marks (`resolve_marks_textures`), the empty-atmosphere-mask guard (`skip_empty_fog_pass`), and every `[ROTTR …]` diagnostic cvar. **The biggest change.** |
+| `sdk/src/graphics/vulkan/render_target_cache.cpp` | EDRAM render-target cache: `[ROTTR rt created]` / `[ROTTR hdr stats]`, reading back the raw floats of an HDR surface slot — this is what pinned draw 27 as the pass that flattened the frame. |
+| `sdk/src/graphics/vulkan/texture_cache.cpp` | Texture loads: `[ROTTR fog mask]` (untiles and summarises the 640×360 `16_16_16_16` mask) and `[ROTTR fog depth]` (depth-buffer health probe). |
+| `sdk/src/graphics/vulkan/pipeline_cache.cpp` | Vulkan pipeline cache and diagnostic switches (shader hashes, pipeline reuse). |
+| `sdk/src/graphics/command_processor.cpp` | ROTTR fixes in the generic (non-Vulkan) draw command processor. |
+| `sdk/src/graphics/util/draw.cpp` | Draw helpers; ROTTR vertex/index stepping fixes. |
+| `sdk/src/graphics/pipeline/texture/cache.cpp` | Implementation of `MarkRangeAsResolved`: invalidates cached copies of any range that a resolve wrote. |
+| `sdk/src/graphics/pipeline/render_target/cache.cpp` | Render-target abstraction (EDRAM slots, formats, pitch), ROTTR fixes. |
+| `sdk/src/graphics/pipeline/shader/spirv_translator.cpp` | Xenos microcode → SPIR-V translator core (shader fetch, constants, output packing). |
+| `sdk/src/graphics/pipeline/shader/spirv_translator_alu.cpp` | ALU translation (`mad`, `max`, `cndgt`, `rcp`, …); the `oC0 = mask*0.5+16` of the fog pass is generated here. |
+| `sdk/src/graphics/pipeline/shader/spirv_translator_fetch.cpp` | Texture fetch (`tfetch2D`, `tf1`) and format mapping, including the `k_24_8_FLOAT` depth path. |
+| `sdk/src/graphics/pipeline/shader/spirv_translator_rb.cpp` | Registers, branching and export (`exece`, `oC0` write-back). |
+| `sdk/src/ui/rex_app.cpp` | Application entry and cvar config loading (where ROTTR's cvar file is hooked in). |
+| `sdk/src/kernel/xboxkrnl/xboxkrnl_memory.cpp` | Guest physical memory allocation (`MmAllocatePhysicalMemoryEx` etc.), ROTTR fixes. |
+| `sdk/include/rex/graphics/vulkan/render_target_cache.h` | Vulkan render-target cache interface (diagnostic slot arrays 8→12). |
+| `sdk/include/rex/graphics/pipeline/render_target/cache.h` | Render-target abstraction interface (ROTTR extension fields). |
+
+These are whole files: copy them over the matching rexglue-sdk checkout and build. To see what changed, use the two diffs
+under `patches/`.
 
 ---
 

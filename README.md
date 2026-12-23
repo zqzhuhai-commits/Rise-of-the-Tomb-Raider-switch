@@ -69,9 +69,32 @@
 - `docs/REPO-STRUCTURE-2026-12-22-zh.md`：工作树结构与构建顺序（含 `librexgpu-xenos.so` 必须手动同步这个坑）。
 - `docs/SCREENSHOTS-zh-en.md`：测试截图索引（含整图均值与色数），可直接看图对照。
 - `docs/rottr-lab-notes.md`：§1–§24 完整实验笔记（§24 = 2026-12-23 的 3D 修复）。
-- `patches/`：渲染修复的完整 diff、需手工插入的两段带注释原文、三份改动文件的 SHA-256。
-- `sdk/`：本移植改动的三份 SDK 源码**完整**副本。
+- `patches/`：`2026-12-22-vulkan-rottr.patch`（渲染修复完整 diff）、`2026-12-23-fog-guard.diff`（雾 pass 守卫）、需手工插入的两段带注释原文、改动文件的 SHA-256。
+- `sdk/`：本移植改动过的**全部 16 份 SDK 源码完整副本**，逐文件说明见下表。
 - `tools/pc-harness/`：PC 调试环的构建脚本、运行脚本、截图与统计工具。
+
+### `sdk/` 逐文件说明
+
+| 文件 | 作用 |
+|---|---|
+| `sdk/src/graphics/vulkan/command_processor.cpp` | 绘制/拷贝命令处理器：resolve 写回标记（`resolve_marks_textures`）、雾 pass 空遮罩守卫（`skip_empty_fog_pass`），以及本轮全部 `[ROTTR …]` 诊断 cvar。**改动最大的一份。** |
+| `sdk/src/graphics/vulkan/render_target_cache.cpp` | EDRAM 渲染目标缓存：`[ROTTR rt created]` / `[ROTTR hdr stats]` 探针，按槽位读回 HDR 面原始浮点，用于定位"第 27 条把整面压成 16"的元凶。 |
+| `sdk/src/graphics/vulkan/texture_cache.cpp` | 纹理加载：`[ROTTR fog mask]`（untile 后统计 640×360 `16_16_16_16` 遮罩）与 `[ROTTR fog depth]`（深度缓冲健康度）探针。 |
+| `sdk/src/graphics/vulkan/pipeline_cache.cpp` | Vulkan 管线缓存与诊断开关（着色器哈希、管线复用）。 |
+| `sdk/src/graphics/command_processor.cpp` | 通用绘制命令处理器（非 Vulkan 路径）的 ROTTR 修正。 |
+| `sdk/src/graphics/util/draw.cpp` | 绘制辅助函数，ROTTR 顶点/索引步进修正。 |
+| `sdk/src/graphics/pipeline/texture/cache.cpp` | `MarkRangeAsResolved` 的实现：让"被 resolve 写过"的地址段作废缓存副本。 |
+| `sdk/src/graphics/pipeline/render_target/cache.cpp` | 渲染目标抽象层（EDRAM 槽位、格式、pitch）的 ROTTR 修正。 |
+| `sdk/src/graphics/pipeline/shader/spirv_translator.cpp` | Xenos 微码 → SPIR-V 翻译器主体（顶点/像素 fetch、常量、输出打包）。 |
+| `sdk/src/graphics/pipeline/shader/spirv_translator_alu.cpp` | ALU 指令翻译（`mad` / `max` / `cndgt` / `rcp` 等），雾 pass 的 `oC0 = mask*0.5+16` 就是这里生成的。 |
+| `sdk/src/graphics/pipeline/shader/spirv_translator_fetch.cpp` | 纹理 fetch（`tfetch2D` / `tf1`）与格式映射，含 `k_24_8_FLOAT` 深度采样路径。 |
+| `sdk/src/graphics/pipeline/shader/spirv_translator_rb.cpp` | 寄存器/分支/导出（`exece`、`oC0` 写回）翻译。 |
+| `sdk/src/ui/rex_app.cpp` | 应用入口与 cvar 配置加载路径（ROTTR 的 cvar 文件在此接入）。 |
+| `sdk/src/kernel/xboxkrnl/xboxkrnl_memory.cpp` | 客户机物理内存分配（`MmAllocatePhysicalMemoryEx` 等）的 ROTTR 修正。 |
+| `sdk/include/rex/graphics/vulkan/render_target_cache.h` | Vulkan 渲染目标缓存接口（诊断槽位数组 8→12）。 |
+| `sdk/include/rex/graphics/pipeline/render_target/cache.h` | 渲染目标抽象层接口（ROTTR 扩展字段）。 |
+
+这 16 份是**整份文件**，直接覆盖到同版本的 rexglue-sdk 检出即可编译；若要对比差异，用 `patches/` 下的两个 diff。
 
 游戏资源、原始 XEX、生成的游戏代码、编译对象、NRO / NSP 和控制台密钥不放入本公开仓库。需要从自己的匹配游戏版本在本地准备。仓库当前没有可下载的公开二进制发行版。
 ## 当前修正
