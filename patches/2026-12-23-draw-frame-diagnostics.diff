@@ -1,0 +1,113 @@
+diff --git a/sdk/src/graphics/vulkan/command_processor.cpp b/sdk/src/graphics/vulkan/command_processor.cpp
+index ac31fce..3de4940 100644
+--- a/sdk/src/graphics/vulkan/command_processor.cpp
++++ b/sdk/src/graphics/vulkan/command_processor.cpp
+@@ -256,6 +256,17 @@ REXCVAR_DEFINE_STRING(vulkan_rottr_skip_ps_hash, "", "GPU/Vulkan",
+                       "Diagnostic only: drop every draw whose pixel shader hash matches this hex value");
+ REXCVAR_DEFINE_STRING(vulkan_rottr_probe_ps_hash, "", "GPU/Vulkan",
+                       "Diagnostic only: log the texture fetch constants and destination of this pixel shader");
++REXCVAR_DEFINE_DOUBLE(vulkan_rottr_probe_ps_hash_after_s, -1.0, "GPU/Vulkan",
++                      "Diagnostic only: only start logging vulkan_rottr_probe_ps_hash draws after this "
++                      "many seconds, so a late UI state can be probed instead of the first frames");
++REXCVAR_DEFINE_INT32(vulkan_rottr_probe_ps_hash_max, 6, "GPU/Vulkan",
++                     "Diagnostic only: how many vulkan_rottr_probe_ps_hash draws to log");
++REXCVAR_DEFINE_INT32(vulkan_rottr_log_draw_frame_base, -1, "GPU/Vulkan",
++                     "Diagnostic only: EDRAM base (tiles, decimal) whose draws are listed one frame");
++REXCVAR_DEFINE_DOUBLE(vulkan_rottr_log_draw_frame_at_s, 60.0, "GPU/Vulkan",
++                      "Diagnostic only: list the draw frame once the emulator has run this long");
++REXCVAR_DEFINE_INT32(vulkan_rottr_log_draw_frame_max, 400, "GPU/Vulkan",
++                     "Diagnostic only: stop listing after this many draws of that frame");
+ REXCVAR_DEFINE_INT32(vulkan_rottr_skip_draw_base, -1, "GPU/Vulkan",
+                      "Diagnostic only: EDRAM base (tiles, decimal) whose draws are cut after a count");
+ REXCVAR_DEFINE_INT32(vulkan_rottr_skip_draw_after, -1, "GPU/Vulkan",
+@@ -5055,6 +5066,68 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+       }
+     }
+   }
++  // Diagnostic only: list every draw of one frame into one EDRAM base, in submission order, with the
++  // pixel shader, index count, blend state and fetch slots, so a late overlay can be attributed to a
++  // specific draw without capturing an image per draw.
++  {
++    const int32_t log_draw_frame_base = REXCVAR_GET(vulkan_rottr_log_draw_frame_base);
++    if (log_draw_frame_base != -1) {
++      const auto log_draw_frame_color_info =
++          regs.Get<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::rt_register_indices[0]);
++      const uint32_t log_draw_frame_target =
++          uint32_t(log_draw_frame_color_info.color_base) |
++          (uint32_t(log_draw_frame_color_info.color_base_bit_11) << 11);
++      if (log_draw_frame_target == uint32_t(log_draw_frame_base) || log_draw_frame_base == -2) {
++        static uint32_t log_draw_frame_count = 0;
++        static bool log_draw_frame_active = false;
++        static bool log_draw_frame_done = false;
++        static const std::chrono::steady_clock::time_point log_draw_frame_origin =
++            std::chrono::steady_clock::now();
++        // The frame counter seen by this path does not advance while the guest is inside one
++        // submission, so activation cannot wait for a "first draw of a new frame"; start on the
++        // first draw observed after the requested time instead, and count from there.
++        if (!log_draw_frame_active && !log_draw_frame_done) {
++          const double log_draw_frame_elapsed =
++              std::chrono::duration<double>(std::chrono::steady_clock::now() -
++                                            log_draw_frame_origin)
++                  .count();
++          if (log_draw_frame_elapsed >= REXCVAR_GET(vulkan_rottr_log_draw_frame_at_s)) {
++            log_draw_frame_active = true;
++            log_draw_frame_count = 0;
++            REXGPU_INFO("[ROTTR draw frame] activated at {:.1f} s", log_draw_frame_elapsed);
++          }
++        }
++        if (log_draw_frame_active && !log_draw_frame_done) {
++          ++log_draw_frame_count;
++          std::string log_draw_frame_fetches;
++          for (uint32_t log_draw_frame_tf = 0; log_draw_frame_tf < 4; ++log_draw_frame_tf) {
++            const xenos::xe_gpu_texture_fetch_t log_draw_frame_fetch =
++                regs.GetTextureFetch(log_draw_frame_tf);
++            log_draw_frame_fetches += fmt::format(
++                " tf{}={:08X}/t{}/f{}/{}x{}/e{}", log_draw_frame_tf,
++                log_draw_frame_fetch.base_address << 12, uint32_t(log_draw_frame_fetch.type),
++                uint32_t(log_draw_frame_fetch.format),
++                log_draw_frame_fetch.size_2d.width + 1,
++                log_draw_frame_fetch.size_2d.height + 1,
++                uint32_t(log_draw_frame_fetch.endianness));
++          }
++          REXGPU_INFO(
++              "[ROTTR draw frame] frame={} draw={} base={:03X} ps={:016X} vs={:016X} idx={} "
++              "blend={:08X} fmt={} pitch={}{}",
++              frame_current_, log_draw_frame_count, log_draw_frame_target,
++              pixel_shader ? pixel_shader->ucode_data_hash() : uint64_t(0),
++              vertex_shader ? vertex_shader->ucode_data_hash() : uint64_t(0), index_count,
++              regs.Get<reg::RB_BLENDCONTROL>(reg::RB_BLENDCONTROL::rt_register_indices[0]).value,
++              uint32_t(log_draw_frame_color_info.color_format),
++              regs.Get<reg::RB_SURFACE_INFO>().surface_pitch, log_draw_frame_fetches);
++          if (log_draw_frame_count >= uint32_t(REXCVAR_GET(vulkan_rottr_log_draw_frame_max))) {
++            log_draw_frame_done = true;
++            REXGPU_INFO("[ROTTR draw frame] done at {} draws", log_draw_frame_count);
++          }
++        }
++      }
++    }
++  }
+   // Diagnostic only: for one pixel shader, log where it draws and which textures it fetches, with a
+   // crude read of the first texture's guest bytes, so a full-screen copy pass can be traced to its
+   // source without touching the game.
+@@ -5064,8 +5137,19 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+       const uint64_t probe_ps_target = std::strtoull(probe_ps_spec.c_str(), nullptr, 16);
+       if (probe_ps_target && pixel_shader->ucode_data_hash() == probe_ps_target) {
+         static uint32_t probe_ps_hits = 0;
+-        ++probe_ps_hits;
+-        if (probe_ps_hits <= 6 || (probe_ps_hits % 1000) == 0) {
++        static const std::chrono::steady_clock::time_point probe_ps_origin =
++            std::chrono::steady_clock::now();
++        const double probe_ps_elapsed =
++            std::chrono::duration<double>(std::chrono::steady_clock::now() - probe_ps_origin)
++                .count();
++        const double probe_ps_after = REXCVAR_GET(vulkan_rottr_probe_ps_hash_after_s);
++        const bool probe_ps_late_enough = probe_ps_after < 0.0 || probe_ps_elapsed >= probe_ps_after;
++        if (probe_ps_late_enough) {
++          ++probe_ps_hits;
++        }
++        const int32_t probe_ps_max = REXCVAR_GET(vulkan_rottr_probe_ps_hash_max);
++        if (probe_ps_late_enough &&
++            (probe_ps_hits <= uint32_t(probe_ps_max) || (probe_ps_hits % 1000) == 0)) {
+           const auto probe_color_info =
+               regs.Get<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::rt_register_indices[0]);
+           const uint32_t probe_base = uint32_t(probe_color_info.color_base) |
