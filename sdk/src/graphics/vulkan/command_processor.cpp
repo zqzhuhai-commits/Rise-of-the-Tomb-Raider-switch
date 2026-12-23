@@ -354,6 +354,15 @@ REXCVAR_DEFINE_BOOL(vulkan_rottr_keep_ps_always, false, "GPU/Vulkan",
 // ROTTR: dump the raw bytes of the guest texture page at this physical address ("1B7E0000") the
 // first few times a draw samples it, so the declared format and endianness can be compared against
 // what the page really holds.
+REXCVAR_DEFINE_DOUBLE(vulkan_rottr_dump_tex_s, -1.0, "GPU/Vulkan",
+                      "Diagnostic only: only dump texture pages after this many seconds")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_STRING(vulkan_rottr_dump_page, "", "GPU/Vulkan",
+                      "Diagnostic only: dump a guest range once as ADDR_HEX:DECIMAL_BYTES")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(vulkan_rottr_dump_page_s, 20.0, "GPU/Vulkan",
+                      "Diagnostic only: seconds into the run at which vulkan_rottr_dump_page fires")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_STRING(vulkan_rottr_dump_tex_addr, "", "GPU/Vulkan",
                       "ROTTR: dump raw bytes of the texture page at this physical address")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
@@ -5154,6 +5163,42 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t 
       }
     }
   }
+  // Diagnostic only: dump an arbitrary guest range once, a set number of seconds into the run, so a
+  // texture atlas can be inspected at a point in time when the guest has already filled it.
+  {
+    const std::string dump_page_spec = REXCVAR_GET(vulkan_rottr_dump_page);
+    if (!dump_page_spec.empty()) {
+      static bool dump_page_done = false;
+      static const std::chrono::steady_clock::time_point dump_page_origin =
+          std::chrono::steady_clock::now();
+      const double dump_page_elapsed =
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - dump_page_origin).count();
+      if (!dump_page_done && dump_page_elapsed >= REXCVAR_GET(vulkan_rottr_dump_page_s)) {
+        const size_t dump_page_colon = dump_page_spec.find(':');
+        const uint32_t dump_page_address =
+            uint32_t(std::strtoul(dump_page_spec.c_str(), nullptr, 16));
+        const uint32_t dump_page_bytes =
+            dump_page_colon == std::string::npos
+                ? 65536u
+                : uint32_t(std::strtoul(dump_page_spec.c_str() + dump_page_colon + 1, nullptr, 10));
+        const uint8_t* const dump_page_raw = memory_->TranslatePhysical(dump_page_address);
+        if (dump_page_raw) {
+          char dump_page_path[192];
+          std::snprintf(dump_page_path, sizeof(dump_page_path),
+                        "/mnt/d/Codex/rottr-nx-port/out/pc_runs/page_%08X_%u.bin",
+                        dump_page_address, dump_page_bytes);
+          FILE* dump_page_file = std::fopen(dump_page_path, "wb");
+          if (dump_page_file) {
+            std::fwrite(dump_page_raw, 1, dump_page_bytes, dump_page_file);
+            std::fclose(dump_page_file);
+            dump_page_done = true;
+            REXGPU_INFO("[ROTTR page dump] addr={:08X} bytes={} t={:.1f} file={}",
+                        dump_page_address, dump_page_bytes, dump_page_elapsed, dump_page_path);
+          }
+        }
+      }
+    }
+  }
   // Diagnostic only: dump the raw bytes of one guest texture page the first few times a draw samples
   // it. The declared format and endianness decide how a glyph atlas is decoded, and a page that
   // looks "empty" through one interpretation can be a perfectly good atlas through another, so the
@@ -5163,7 +5208,12 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t 
     const std::string dump_tex_ps = REXCVAR_GET(vulkan_rottr_dump_tex_ps);
     if (!dump_tex_addr.empty() || !dump_tex_ps.empty()) {
       static uint32_t dump_tex_count = 0;
-      if (dump_tex_count < 6) {
+      static const std::chrono::steady_clock::time_point dump_tex_origin =
+          std::chrono::steady_clock::now();
+      const double dump_tex_elapsed =
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - dump_tex_origin).count();
+      const double dump_tex_after = REXCVAR_GET(vulkan_rottr_dump_tex_s);
+      if (dump_tex_count < 6 && (dump_tex_after < 0.0 || dump_tex_elapsed >= dump_tex_after)) {
         const uint32_t dump_tex_wanted =
             dump_tex_addr.empty() ? UINT32_MAX
                                   : uint32_t(std::strtoul(dump_tex_addr.c_str(), nullptr, 16));
