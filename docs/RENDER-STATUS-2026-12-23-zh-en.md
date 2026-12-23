@@ -286,3 +286,54 @@ port it takes its constant branch in every captured state and writes a flat 16.0
 
 Best frame of this round: `docs/imgs/16-gameplay-202s.png` (1280x720, mean 63.0, 4.1 % dark, no black quad).
 The menu/attract state stays dim but is structurally correct - `docs/imgs/17-menu-80s.png`.
+## 9. 2026-12-23 晚场：菜单黑面板归到 UI 层 / Menu black panel traced to the UI layer
+
+### 9.1 中文
+
+菜单/开场画面（~80 s）整体已经正常：书桌、软木板、台灯、笔记本全部亮起来，像素均值 **35.1**、暗像素 24.6%，
+比上一版入库的 17 号图（mean 16.6）亮一倍多。剩下的缺陷只有正中一块 ~720x275 的纯黑矩形。
+
+- **不是大气 pass**：把 `0x1F6B0000` 池子剩下的三个消费者（`269861D7E7729649` / `5A17E4555E246566` / `BB2AD53896FFC382`）
+  一起丢掉，画面不变。加上已丢的 `6552BFF0A8D3AC16`，四个读 `k_16_16_16_16` 遮罩的 pass 全部排除。
+- **是 UI 层**：丢掉 `9C1E08B0A3E866BC` → 黑矩形消失，**同时整层 UI 也消失**，画面回到暗底 3D。
+  说明黑矩形是 `0x2D0` 这一层里的一笔，`9C1E08B0` 是把该层压进画面的合成 pass。
+- `0x2D0` 在菜单期共 **56 个不同的 pixel shader**（`--vulkan_rottr_log_draws_to_base=720` 普查），
+  含字体页 `85CB342FE25698B9`（256x64，f50=`8_8_8_8_AS_16_16_16_16` / f51=`DXT1_AS_16_16_16_16`，两种宿主格式都已注册）。
+- 78 s 的整帧清单（800 笔）显示：该帧 `0x2D0` **一笔都没有**，UI 层是留在 EDRAM 里被合成的；
+  帧内最可疑的一族是大量 `ps=0000000000000000`、`idx=1`、blend `07060706`/`06010601` 的绘制
+  （tf0 分别指向 `1AC24000` 128x128 f51 与深度 `1EDA0000`）。
+
+顺带修掉一个真 bug：逐 draw 抓图的激活条件依赖 `frame_current_` 前进，而它在一次 submission 内不前进，
+导致 `at_s=78/80` 的抓图**永远静默无输出**。新诊断 `vulkan_rottr_log_draw_frame_{base,at_s,max}`
+改为按时间激活（`base=-2` 表示任意目标），第一次就抓到了 78 s 的整帧。
+
+**仍然开放**：黑矩形到底是 UI 层哪一笔画的（待按 56 个 hash 分批二分）；菜单文字仍不出现；
+游戏内偶发大块黑面片。
+
+### 9.2 English
+
+The attract/menu frame (~80 s) is now broadly correct: desk, corkboard, lamp and notebook all lit, frame mean
+**35.1** with 24.6 % dark pixels — more than double the previously committed `17-menu-80s.png` (mean 16.6).
+The only remaining defect is a ~720x275 pure-black rectangle in the middle.
+
+- **Not an atmosphere pass.** Dropping the three remaining consumers of the `0x1F6B0000` pool
+  (`269861D7E7729649`, `5A17E4555E246566`, `BB2AD53896FFC382`) changes nothing. Together with the already
+  dropped `6552BFF0A8D3AC16`, all four `k_16_16_16_16` mask consumers are excluded.
+- **It is the UI layer.** Dropping `9C1E08B0A3E866BC` removes the black rectangle **and the whole UI layer**
+  at the same time, leaving the dim 3D base. So the rectangle is one of the draws into `0x2D0`, and
+  `9C1E08B0` is the composite pass that folds that layer into the frame.
+- `0x2D0` receives **56 distinct pixel shaders** in the menu state (`--vulkan_rottr_log_draws_to_base=720`),
+  including the font page used by `85CB342FE25698B9` (256x64, f50=`8_8_8_8_AS_16_16_16_16`,
+  f51=`DXT1_AS_16_16_16_16`; both host formats are registered, so this is not a missing-format problem).
+- The 800-draw frame listing at 78 s shows `0x2D0` receiving **no draws at all** in that frame: the UI layer
+  stays resident in EDRAM and is simply composited. The most suspicious family in that frame is a large group of
+  `ps=0000000000000000`, `idx=1`, blend `07060706` / `06010601` draws (tf0 pointing at `1AC24000` 128x128 f51
+  and at the depth surface `1EDA0000`).
+
+Also fixed a real diagnostic bug: per-draw capture gated on `frame_current_` advancing, but that counter does not
+advance inside a single submission, so every `at_s=78/80` capture was **silently empty**. The new
+`vulkan_rottr_log_draw_frame_{base,at_s,max}` diagnostics gate on elapsed time instead (`base=-2` = any target)
+and captured the 78 s frame on the first try.
+
+**Still open:** which of the 56 UI draws paints the black rectangle; menu text still missing; occasional large
+black quads in gameplay.
