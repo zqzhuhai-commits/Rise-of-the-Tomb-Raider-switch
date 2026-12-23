@@ -1412,3 +1412,80 @@ n=54 负责那份 `+16` 的雾面。空遮罩时它们全都输出常量，于�
 2. 顺带确认 `1F7A0000` 是否被同一批 64bpp 解析覆盖（若覆盖，说明地址布局本身说明这块池子是 8-bit 的，
    那 f26 的 fetch 才是错的，需要在纹理缓存里对这块地址强制按 f6 解码）。
 3. 黑面片（`BB2AD53896FFC382` 一类）在遮罩补上后应自动消失，不必单独修。
+
+## 26. 2026-12-23 下半场：`1F6B0000` 到底谁在写，以及一个真正被修掉的同步 bug
+
+§25 留下的问题是“64bpp 遮罩没人写”。这一轮先把“有没有人写”变成数据问题，结论是：**有人写，而且写的是浮点格式**；
+顺带在自家 readback resolve 路径里挖到一个真实的同步 bug，已修。
+
+### 26.1 解析侧取证：目标 `1F6B0000` 的源与格式
+
+`render_target_cache.cpp` 里本来就有一条 `[ROTTR 1F6B0 resolve checkpoint]`（只在 `--vulkan_submission_diagnostics=true` 时输出），
+这次把它读了出来。`CopyDestFormat` 与 `ColorRenderTargetFormat` 共用同一套枚举值，所以 `dest_fmt` 不能当“8-bit”看：
+
+```
+copy op n=3  base=388 pitch=640 fmt=0  dest_fmt=6  dest_base=1F6B0000
+             → checkpoint src_select=0 source_base=388 source_fmt=0 dest_fmt=6 dest=1F6B0000+000F0000
+copy op n=4  base=388 pitch=640 fmt=2  dest_fmt=7  dest_base=1F6B0000
+             → checkpoint source_base=388 source_fmt=2 dest_fmt=7 dest=1F6B0000+000F0000
+```
+
+即：**源永远是 HDR 合成面 `0x388`**，分辨率 640 宽，`dest_fmt=6` = `k_16_16_FLOAT`，
+`dest_fmt=7` = `k_16_16_16_16_FLOAT`，extent `0xF0000` = 983,040 B = 640×384×4（pitch 对齐到 384 行）。
+所以 §25 里“写该地址的全是 8-bit 解析”是**读错了枚举**；这块池子是按 **16-bit 浮点**写的。
+
+### 26.2 生产侧取证：内存里确实有东西
+
+新增 `vulkan_rottr_probe_1f6b0`（诊断用，默认关）：在 readback resolve 把结果 `memcpy` 进客户机内存之后，
+若写入区间覆盖 `1F6B0000`，就把这 640×360 区域按 RGBA8 直读出来存 PPM 并统计。
+
+```
+[ROTTR 1F6B0 producer] n=1 dest=1F6B0000 len=983040 nonzero=98.33% mean=236.1/0.0/0.0/0.0  max=247/0/0/0
+[ROTTR 1F6B0 producer] n=2 dest=1F6B0000 len=983040 nonzero=98.33% mean=188.8/0.0/0.0/0.0  max=192/0/0/0
+[ROTTR 1F6B0 producer] n=3 dest=1F6B0000 len=983040 nonzero=98.16% mean=19.9/68.6/54.8/37.6 max=247/255/245/220
+[ROTTR 1F6B0 producer] n=4 dest=1F6B0000 len=3768320 nonzero=99.81% mean=33.5/110.2/85.3/55.0 max=254/254/246/171
+```
+
+- n=1/n=2 只有 R 通道有低位字节（`16_16_FLOAT`：半浮点的低字节），正是“雾/密度遮罩”该有的样子；
+- n=3/n=4 是 64bpp 浮点拷贝（按 RGBA8 直读会看到交错的半浮点字节）。
+
+**所以 §25 里“按 16bpp untile 全 0”不是内存空，而是取样时机太早**：那几条 640×360 解析在本移植里从 **frame≈103** 才开始
+（此前是标题/吸引画面，池子还没被填），而当时的 `[ROTTR fog mask]` 探针挂的是 `load_base`，正好在第一批解析之前。
+
+### 26.3 真正修掉的 bug：readback resolve 没有报告“这段被写过了”
+
+`IssueCopy_ReadbackResolvePath()` 用 CPU 把 resolve 结果 `memcpy` 进客户机内存，然后只调了
+`texture_cache_->MarkRangeAsResolved()`（纹理侧记账），**从来没调 `shared_memory_->RangeWrittenByGpu()`**。
+而纹理上传读的是 shared memory 镜像、脏页靠这个调用置位。结果就是：
+
+- 客户机内存里 `1F6B0000` 已经是彩色/浮点数据；
+- 采样它的 pass 上传到的仍是**镜像里的旧零**；
+- 于是遮罩“看起来是空的”，`6552BFF0A8D3AC16` 走常量分支 → 整面 16.0；其余大气 pass 输出纯黑面片。
+
+修复：`vulkan_rottr_resolve_range_written`（默认 **true**），memcpy 之后
+`shared_memory_->RangeWrittenByGpu(written_address, written_length);`。
+同时把雾守卫的空判从 shared memory 镜像改成读**客户机内存**（`memory_->TranslatePhysical`），
+不再被镜像的滞后误导。
+
+### 26.4 格式假设的对照实验（四个模式，全都要看一眼再否）
+
+`vulkan_rottr_1f6b0_linear8`：0=不动 fetch（默认）、1=线性 8-bit、2=tiled 8-bit、3=`16_16_16_16_FLOAT`、4=`16_16_FLOAT`。
+同一套 150 s 脚本（含 `input_script_sticks=105` 让镜头漂移）：
+
+| 模式 | mean 走势 | 画面 | 结论 |
+|---|---|---|---|
+| 0（默认，仅加 range-written） | 58–63 | 完整书房，偶发黑面片 | **保留** |
+| 1 线性 8-bit | 48.6 恒定 | 上下错行条带（pitch/摆位不对） | 否 |
+| 2 tiled 8-bit | 23 → 62.6 | 结构完全正确、但**整帧红/橙色罩** | 否（但证明“读到了东西，只是量纲不对”） |
+| 3 `16_16_16_16_FLOAT` | 26.3 | 品红块状撕裂 | 否 |
+| 4 `16_16_FLOAT` | 67.9 / 9.3 | 一半是旧的白椭圆辉光回归 | 否 |
+
+关键信息：模式 2 能把黑面片消掉、画面结构全对，只是颜色被“当成 8-bit 颜色”读成了红罩——
+说明池子内容存在且被采样到了，**问题在量纲/布局，不在“没人写”**。
+
+### 26.5 下一个可验证的假设
+
+守卫在 mode3 跑里仍会在 **frame 110–113** 报“空”，而那批解析在别的跑里是 frame 103 开始写。
+两者相差不到 10 帧，最可能是**同帧内的顺序问题**：雾 pass 在解析之前执行，读的是上一帧的池子；
+若某帧池子恰好在 pass 之后、解析之前被别的东西清过一次，就会周期性出现“空 + 黑面片”。
+下一步：给每次写 `1F6B0000` 和每次雾 pass 都带上 `frame_current_` 打点，先把“同帧前后次序”钉死，再决定是改顺序还是补一次预填。

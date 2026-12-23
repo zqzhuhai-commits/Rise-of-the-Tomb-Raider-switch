@@ -232,3 +232,57 @@ they degrade to a constant 16 or a solid black quad. The narrow guard stays on b
 (`vulkan_rottr_skip_empty_fog_pass=true`); the wide one is `vulkan_rottr_skip_empty_fog_samplers=false`, a
 diagnostic switch. Next: filter `IssueCopy()` by destination address and print the source EDRAM base and format
 of the four 8-bit resolves, to tell a missing 64bpp resolve from a wrong format mapping.
+
+## 8. Second half of 2026-12-23 / 当日下半场
+
+### 8.1 What actually writes `1F6B0000` / 到底谁在写 `1F6B0000`
+
+The checkpoint that already existed in `render_target_cache.cpp` (`[ROTTR 1F6B0 resolve checkpoint]`) answers
+it: the source is **always the HDR composition surface `0x388`**, and the destination formats are
+`copy_dest_format=6` = `k_16_16_FLOAT` and `7` = `k_16_16_16_16_FLOAT` — `CopyDestFormat` shares the
+`ColorRenderTargetFormat` numbering, so the earlier "8-bit resolve" reading was an enum mistake. Extent
+`0xF0000` = 983,040 B = 640x384 x 4 B, i.e. a 32 bpp float row-aligned image.
+
+A new probe (`--vulkan_rottr_probe_1f6b0=true`) dumps the pool right after each resolve that covers it:
+
+```
+[ROTTR 1F6B0 producer] n=1 len=983040 nonzero=98.33% mean=236.1/0.0/0.0/0.0
+[ROTTR 1F6B0 producer] n=3 len=983040 nonzero=98.16% mean=19.9/68.6/54.8/37.6
+[ROTTR 1F6B0 producer] n=4 len=3768320 nonzero=99.81% mean=33.5/110.2/85.3/55.0
+```
+
+The pool **is** filled (the earlier all-zero dump was taken before frame ≈103, i.e. before the first resolve -
+the `load_base`-triggered probe simply fired too early).
+
+### 8.2 A real bug that got fixed: readback resolves never reported their range / 修掉一个真 bug
+
+`IssueCopy_ReadbackResolvePath()` copies the resolve result into guest memory with the CPU, then only told the
+texture cache (`MarkRangeAsResolved`). It never called `shared_memory_->RangeWrittenByGpu()`, so the shared
+memory mirror that textures are uploaded from kept the old zeros: guest memory held a filled atmosphere mask
+while every sampling pass uploaded an empty one. Fixed with `vulkan_rottr_resolve_range_written` (default
+**true**). The fog guard's emptiness test also reads guest memory now instead of the mirror.
+
+### 8.3 Format hypotheses, all tested and rejected / 格式假设全部试过
+
+`vulkan_rottr_1f6b0_linear8`: 0 = leave the fetch alone (default), 1 = linear 8-bit, 2 = tiled 8-bit,
+3 = `16_16_16_16_FLOAT`, 4 = `16_16_FLOAT`.
+
+| Mode | Mean | Picture | Verdict |
+|---|---|---|---|
+| 0 default | 54-63 | complete study, correct warm light | keep |
+| 1 linear 8-bit | 48.6 | row-band tearing (wrong pitch/layout) | no |
+| 2 tiled 8-bit | 23 -> 62 | structure perfect, whole frame tinted red/orange | no (but proves the pool is read) |
+| 3 `16_16_16_16_FLOAT` | 26 | magenta block tearing | no |
+| 4 `16_16_FLOAT` | 68 / 9 | old white-oval regression | no |
+
+Mode 2 removing the black quad while tinting everything red is the important signal: the pool's contents are
+sampled, the remaining defect is scale/layout, not a missing producer.
+
+### 8.4 Current guard shape / 当前守卫形态
+
+`vulkan_rottr_skip_fog_pass_always` (default **true**) drops `6552BFF0A8D3AC16` unconditionally, because in this
+port it takes its constant branch in every captured state and writes a flat 16.0 across the HDR surface.
+`vulkan_rottr_skip_empty_fog_pass` (now default false) keeps the conditional variant for A/B runs.
+
+Best frame of this round: `docs/imgs/16-gameplay-202s.png` (1280x720, mean 63.0, 4.1 % dark, no black quad).
+The menu/attract state stays dim but is structurally correct - `docs/imgs/17-menu-80s.png`.
