@@ -351,6 +351,17 @@ REXCVAR_DEFINE_BOOL(vulkan_rottr_keep_ps_always, false, "GPU/Vulkan",
                     "colour, so UI draws that rely on it are not rasterised without a fragment "
                     "stage")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+// ROTTR: dump the raw bytes of the guest texture page at this physical address ("1B7E0000") the
+// first few times a draw samples it, so the declared format and endianness can be compared against
+// what the page really holds.
+REXCVAR_DEFINE_STRING(vulkan_rottr_dump_tex_addr, "", "GPU/Vulkan",
+                      "ROTTR: dump raw bytes of the texture page at this physical address")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+// ROTTR: same dump, but triggered by the pixel shader hash that samples the page, so the dump does
+// not depend on the texture cache happening to place the page at one fixed address.
+REXCVAR_DEFINE_STRING(vulkan_rottr_dump_tex_ps, "", "GPU/Vulkan",
+                      "ROTTR: dump raw bytes of the tf0/tf1 pages of draws using this PS hash")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_STRING(vulkan_rottr_dump_shader_hashes, "", "GPU/Vulkan",
                       "ROTTR: comma-separated shader hashes to dump SPIR-V and ucode for")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
@@ -5078,6 +5089,76 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t 
           if (long(capture_draw_count) >= capture_draw_max) {
             capture_draw_done = true;
           }
+        }
+      }
+    }
+  }
+  // Diagnostic only: dump the raw bytes of one guest texture page the first few times a draw samples
+  // it. The declared format and endianness decide how a glyph atlas is decoded, and a page that
+  // looks "empty" through one interpretation can be a perfectly good atlas through another, so the
+  // raw bytes are written out for offline conversion instead of guessing at the format.
+  {
+    const std::string dump_tex_addr = REXCVAR_GET(vulkan_rottr_dump_tex_addr);
+    const std::string dump_tex_ps = REXCVAR_GET(vulkan_rottr_dump_tex_ps);
+    if (!dump_tex_addr.empty() || !dump_tex_ps.empty()) {
+      static uint32_t dump_tex_count = 0;
+      if (dump_tex_count < 6) {
+        const uint32_t dump_tex_wanted =
+            dump_tex_addr.empty() ? UINT32_MAX
+                                  : uint32_t(std::strtoul(dump_tex_addr.c_str(), nullptr, 16));
+        const uint64_t dump_tex_wanted_ps =
+            dump_tex_ps.empty() ? uint64_t(0)
+                                : uint64_t(std::strtoull(dump_tex_ps.c_str(), nullptr, 16));
+        const bool dump_tex_by_shader =
+            dump_tex_wanted_ps != 0 && pixel_shader &&
+            pixel_shader->ucode_data_hash() == dump_tex_wanted_ps;
+        for (uint32_t dump_tex_tf = 0; dump_tex_tf < 3; ++dump_tex_tf) {
+          const xenos::xe_gpu_texture_fetch_t dump_tex_fetch = regs.GetTextureFetch(dump_tex_tf);
+          if (dump_tex_fetch.type != xenos::FetchConstantType::kTexture) {
+            continue;
+          }
+          if (!dump_tex_by_shader &&
+              (uint32_t(dump_tex_fetch.base_address) << 12) != dump_tex_wanted) {
+            continue;
+          }
+          if (dump_tex_by_shader && dump_tex_tf > 1) {
+            continue;
+          }
+          // An all-ones fetch constant means the guest has not bound this slot yet; dumping it would
+          // only save whatever lives at the top of physical memory.
+          if (dump_tex_fetch.base_address == 0xFFFFFu || dump_tex_fetch.base_address == 0) {
+            continue;
+          }
+          const uint8_t* const dump_tex_raw =
+              memory_->TranslatePhysical(uint64_t(dump_tex_fetch.base_address) << 12);
+          if (!dump_tex_raw) {
+            continue;
+          }
+          const uint32_t dump_tex_width = dump_tex_fetch.size_2d.width + 1;
+          const uint32_t dump_tex_height = dump_tex_fetch.size_2d.height + 1;
+          uint64_t dump_tex_length = uint64_t(dump_tex_width) * dump_tex_height * 4;
+          if (dump_tex_length == 0 || dump_tex_length > 8u * 1024u * 1024u) {
+            continue;
+          }
+          char dump_tex_path[220];
+          std::snprintf(dump_tex_path, sizeof(dump_tex_path),
+                        "/mnt/d/Codex/rottr-nx-port/out/pc_runs/texpage_%08X_tf%u_f%u_e%u_%ux%u"
+                        "_%u.bin",
+                        dump_tex_wanted, dump_tex_tf, uint32_t(dump_tex_fetch.format),
+                        uint32_t(dump_tex_fetch.endianness), dump_tex_width, dump_tex_height,
+                        dump_tex_count);
+          std::ofstream dump_tex_file(dump_tex_path, std::ios::binary | std::ios::trunc);
+          if (dump_tex_file) {
+            dump_tex_file.write(reinterpret_cast<const char*>(dump_tex_raw),
+                                std::streamsize(dump_tex_length));
+            ++dump_tex_count;
+            REXGPU_INFO("[ROTTR tex page] n={} tf={} addr={:08X} f={} e={} {}x{} bytes={} file={}",
+                        dump_tex_count, dump_tex_tf,
+                        uint32_t(dump_tex_fetch.base_address) << 12,
+                        uint32_t(dump_tex_fetch.format), uint32_t(dump_tex_fetch.endianness),
+                        dump_tex_width, dump_tex_height, dump_tex_length, dump_tex_path);
+          }
+          break;
         }
       }
     }
