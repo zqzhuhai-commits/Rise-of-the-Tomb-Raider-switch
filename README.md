@@ -6,13 +6,13 @@
 </p>
 
 <p align=center>
+  <img src="docs/imgs/14-gameplay-121s.png" width="32%" alt="3D 场景正常渲染（游戏内）">
   <img src="docs/imgs/13-scene-draw12.png" width="32%" alt="3D 场景单 draw 重放">
   <img src="docs/imgs/07-cg-ok-40s.png" width="32%" alt="Bink CG 正常播放">
-  <img src="docs/imgs/04-edram2d0-gbuffer.png" width="32%" alt="EDRAM 0x2D0 G-buffer">
 </p>
 
-<p align=center><sub><b>左</b>：3D 场景单 draw 重放——几何、贴图、深度都正确（亮度偏高、天空未着色）　<b>中</b>：Bink CG 正常播放　<b>右</b>：EDRAM <code>0x2D0</code> 的房间 G-buffer（墙、书桌、显示器、书架都在）<br>
-整帧合成仍不正常，现状与证据见下文。</sub></p>
+<p align=center><sub><b>左</b>：<b>2026-12-23 修复后</b>的游戏内 3D 画面——地图墙、剪报板、自行车、老板椅、笔记本蓝屏、台灯、书架、地毯　<b>中</b>：3D 场景单 draw 重放（几何、贴图、深度都正确）　<b>右</b>：Bink CG 正常播放<br>
+3D 场景已能正常合成；剩下菜单偏暗与一块纯黑面片，见下文。</sub></p>
 
 《古墓丽影：崛起》Xbox 360 基础版面向 Switch / Atmosphère 的静态重编译研究。采用 ReXGlue 将 PowerPC 程序转换为 C++，再交叉编译至 ARM64；当前图形路径为 SDK 的 Xenos / Vulkan FSI 后端。
 游戏版本指纹与逐文件清单见 [docs/GAME-FILES-zh-en.md](docs/GAME-FILES-zh-en.md)。
@@ -34,7 +34,7 @@
 **`default.xex` 哈希不一致就是换了版本，请立刻停手**——本仓库的 `huecos.toml`、`analysis_overrides.toml` 地址表只对上面这份数据成立。GOD 容器需自行解包为两个并列目录：`rottr-ultimate-game_root`（→ `--game_data_root`）与 `rottr-ultimate-update`（→ `--update_data_root`）。
 
 **截至 2026-10-22：已在真实生成数据上跑通全部工具链（codegen 复现、607 trap 定位、631 条空隙声明经 codegen 验证、151,061 处直接调用改写）；已构建研究版 NRO 和入口 NSP，尚未进行 Switch 实机验证。此仓库处于首次启动验证阶段，不能认定游戏已可玩。**
-**截至 2026-12-22：PC 调试环已能启动重编译后的游戏——Bink CG、四段厂商 LOGO、字形 blit 与 2D 合成均正常；3D 场景渲染异常（整屏椭圆辉光 + 黑色面板，亮度随时间爬升），菜单文字尚未出现。宿主只有 `llvmpipe` 软件 Vulkan，guest 实际 1.0–1.5 fps。取证、数值与已排除实验见 `docs/RENDER-STATUS-2026-12-22-zh.md`，完整实验笔记见 `docs/rottr-lab-notes.md`。**
+**截至 2026-12-23：PC 调试环已能正常渲染 3D 场景。** Bink CG、四段厂商 LOGO、字形 blit、2D 合成正常；3D 画面原先的"整屏灰白 + 大椭圆辉光"已定位到**一条 pass**（`ps=6552BFF0A8D3AC16`，基于深度的大气/雾叠加）并修好——当它采样的半分辨率大气遮罩 `1F6B0000`（640×360 `16_16_16_16`）为空时，着色器走常量分支输出 `rgb = 16.0`、`alpha ≈ 0.031`，混合又正好是 `src×ONE + dst×SRC_ALPHA`，于是把整面 HDR 合成乘没再叠上 16。修复为内容驱动的守卫 `vulkan_rottr_skip_empty_fog_pass`（默认开）。取证与数值见 `docs/RENDER-STATUS-2026-12-23-zh-en.md`，完整实验笔记见 `docs/rottr-lab-notes.md` §24。
 ## 已完成的验证
 | 项目 | 结果 |
 |---|---|
@@ -65,9 +65,10 @@
 - `TESTING-zh.md`：首次实机验证方法。
 - `docs/GAME-FILES-zh-en.md`：游戏版本指纹 + 下载形态（GOD 容器）、解包布局、`game_root` / `movies` / `update` / DLC 的**逐文件说明与字节数**。
 - `docs/RENDER-STATUS-2026-12-22-zh.md`：渲染链路现状、已推翻的结论、已排除的改法、1 fps 约束、cvar 清单。
+- `docs/RENDER-STATUS-2026-12-23-zh-en.md`：**3D 画面修复的中英双语记录**（罪魁 pass、常量实测、遮罩实测、守卫实现、修复前后对照）。
 - `docs/REPO-STRUCTURE-2026-12-22-zh.md`：工作树结构与构建顺序（含 `librexgpu-xenos.so` 必须手动同步这个坑）。
 - `docs/SCREENSHOTS-zh-en.md`：测试截图索引（含整图均值与色数），可直接看图对照。
-- `docs/rottr-lab-notes.md`：§1–§23 完整实验笔记。
+- `docs/rottr-lab-notes.md`：§1–§24 完整实验笔记（§24 = 2026-12-23 的 3D 修复）。
 - `patches/`：渲染修复的完整 diff、需手工插入的两段带注释原文、三份改动文件的 SHA-256。
 - `sdk/`：本移植改动的三份 SDK 源码**完整**副本。
 - `tools/pc-harness/`：PC 调试环的构建脚本、运行脚本、截图与统计工具。
@@ -80,7 +81,8 @@
 - 固定 SDK、Mesa、参考端口及 devkitPro 版本。
 - 启用 SDK 已提供的 Horizon FFmpeg 配置。
 - 转发器适配当前 libnx 的 `noreturn` 声明，修改方式见构建说明。
-- **2026-12-22 渲染修复**：resolve 读回写回后调用 `MarkRangeAsResolved`，让纹理缓存不再供旧副本（cvar `vulkan_rottr_resolve_marks_textures`，默认开）。改法与实测见 `patches/FIX-2026-12-22-zh.md`。此项修复 3D 画面仍不完整，但已使小缓冲内容真正参与采样。
+- **2026-12-22 渲染修复**：resolve 读回写回后调用 `MarkRangeAsResolved`，让纹理缓存不再供旧副本（cvar `vulkan_rottr_resolve_marks_textures`，默认开）。改法与实测见 `patches/FIX-2026-12-22-zh.md`。
+- **2026-12-23 3D 修复**：深度雾 pass `6552BFF0A8D3AC16` 在其 640×360 大气遮罩为空时会用 `rgb=16.0 / alpha≈0.031` 抹平整面 HDR 合成；新增内容驱动的守卫 `vulkan_rottr_skip_empty_fog_pass`（默认开，`[ROTTR fog guard]` 日志）。修复后游戏内 3D 场景正常，详见 `docs/RENDER-STATUS-2026-12-23-zh-en.md`。
 ## 下一阶段
 0. **PC 调试环**：在装有 **Clang 18+ / GCC 13+** 的宿主机构建（`sh build_pc.sh`），用 SDK 的 Xenos/Vulkan 跑通重编译游戏。这是参考移植验证过的第 1 步——翻译错误（未覆盖函数、跳转表、分片）在 PC 上远比实机易定位；也会让 607 个越界 switch trap 有明确去处。
 1. 实机验证完整内存启动，收集 `/switch/rottr-switch/logs/` 日志。

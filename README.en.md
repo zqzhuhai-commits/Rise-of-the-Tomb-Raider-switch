@@ -6,38 +6,75 @@
 </p>
 
 <p align=center>
+  <img src="docs/imgs/14-gameplay-121s.png" width="32%" alt="3D scene rendering in game">
   <img src="docs/imgs/13-scene-draw12.png" width="32%" alt="3D scene draw replay">
   <img src="docs/imgs/07-cg-ok-40s.png" width="32%" alt="Bink video playing">
-  <img src="docs/imgs/04-edram2d0-gbuffer.png" width="32%" alt="EDRAM 0x2D0 G-buffer">
 </p>
 
-<p align=center><sub><b>Left</b>: a single 3D scene draw replayed — geometry, textures and depth are all correct (too bright, sky unshaded). <b>Middle</b>: Bink video plays correctly. <b>Right</b>: the room G-buffer in EDRAM <code>0x2D0</code> (walls, desk, monitor, bookshelf).<br>
-Whole-frame compositing is still broken; status and evidence below.</sub></p>
+<p align=center><sub><b>Left</b>: in-game 3D after the <b>2026-12-23 fix</b> — map board, clippings, bicycle, office chair, laptop, lamp, bookshelf, rug. <b>Middle</b>: a single scene draw replayed (geometry, textures, depth all correct). <b>Right</b>: Bink video plays correctly.<br>
+The 3D scene now composites; a dark menu state and one black quad remain, see below.</sub></p>
 
 Research port of the **Xbox 360** build of *Rise of the Tomb Raider* (2015). The PowerPC code is translated to C++ by
 [ReXGlue](https://github.com/rexglue/rexglue-sdk) and rebuilt for two targets: **Nintendo Switch** (Atmosphère, ARM64,
 Mesa/NVK) and a **native PC debug ring** (Linux x86_64, WSL) that runs the same recompiled program against the SDK's
 Xenos/Vulkan backend. The PC ring exists so that translation and renderer bugs can be found without hardware.
 
-*中文说明见 [README.md](README.md)。游戏版本与逐文件清单见 [docs/GAME-FILES-zh-en.md](docs/GAME-FILES-zh-en.md)。*
+*中文说明见 [README.md](README.md)。游戏版本与逐文件清单见 [docs/GAME-FILES-zh-en.md](docs/GAME-FILES-zh-en.md).*
 
 ---
 
-## Status (2026-12-22)
+## Status (2026-12-23)
 
-The PC debug ring **boots and runs the recompiled game**. The presentation chain and 2D are correct; the 3D scene
-renderer is not.
+The PC debug ring **renders the 3D scene correctly**. Bink video, the four vendor logos, font blitting and the 2D
+composite were already fine; the 3D frame used to be a full-screen grey wash with a large elliptical glow, and that is
+now traced to **one pass** (`ps = 6552BFF0A8D3AC16`, a depth-based atmosphere/fog composite) and fixed.
 
-| Works | Broken |
+| Works | Still broken |
 |---|---|
-| Bink video playback (every `.bik` cinematic) | 3D scene compositing: the frame is a full-screen elliptical glow with a black panel, brightness ramping up over ~200 s |
-| SE / Eidos / Crystal Dynamics / Nixxes logo sequence | Menu and HUD text never appear (only the glow) |
-| Font blitting and the 2D UI composite (`0x2D0` → `0x388` → front buffer) | Frame rate: ~1.0–1.5 fps, because the only Vulkan device here is `llvmpipe` (software) |
-| Guest geometry, textures and depth for scene draws (verified per-draw) | Bloom/exposure chain input is saturated to `1.0` before it is downsampled, so clamping only flattens it |
+| Bink video playback (every `.bik` cinematic) | Menus and the attract loop are dark: in that state the atmosphere mask is never produced, so the guarded pass is dropped |
+| SE / Eidos / Crystal Dynamics / Nixxes logo sequence | An occasional large pure-black quad in game (3D geometry that turns with the camera, likely a volumetric light or projection cone) |
+| Font blitting and the 2D UI composite (`0x2D0` → `0x388` → front buffer) | Menu/HUD text still does not appear |
+| **3D scene rendering**: geometry, textures, depth, deferred lighting, fog, tone mapping, bloom | Frame rate on software Vulkan (`llvmpipe`) is not representative of hardware |
+| Guest geometry, textures and depth for scene draws (verified per-draw) | |
 
-Nothing has been validated on real Switch hardware yet. The full evidence, numbers and rejected experiments are in
-[docs/RENDER-STATUS-2026-12-22-zh.md](docs/RENDER-STATUS-2026-12-22-zh.md) (Chinese) and
-[docs/rottr-lab-notes.md](docs/rottr-lab-notes.md) (Chinese, ~190 KB, sections 1–23).
+The fix, with all the numbers, is in
+[docs/RENDER-STATUS-2026-12-23-zh-en.md](docs/RENDER-STATUS-2026-12-23-zh-en.md) (bilingual). Earlier evidence and the
+rejected experiments are in [docs/RENDER-STATUS-2026-12-22-zh.md](docs/RENDER-STATUS-2026-12-22-zh.md) (Chinese), and the
+lab notebook — now sections 1–24 — is [docs/rottr-lab-notes.md](docs/rottr-lab-notes.md) (Chinese, ~200 KB).
+
+---
+
+## The 2026-12-23 fix: one pass, one empty mask
+
+The pixel shader `6552BFF0A8D3AC16` samples a 640×360 `k_16_16_16_16` atmosphere mask at guest address `1F6B0000` and
+ends with
+
+```
+mad r3.xyz_, r3.xyzz, c255.zzzz, c254.zzzz     ; oC0.rgb = mask * c255.z + c254.z
+max oC0, r3, r3
+```
+
+with the constants the game itself uploads: `c254 = (1, 0.25, 16, 0)`, `c255 = (0.03125, -1, 0.5, -0.25)`
+(`0.5` / `0.25` are exactly the 1280→640 sample scale and half-texel offset, so they belong to this pass). The blend is
+`src×ONE + dst×SRC_ALPHA`.
+
+When the mask is empty — RGB zero, alpha a constant `2048/65535 = 0.03125` — the shader produces `rgb = 16.0` and
+`alpha ≈ 0.031`, and the blend turns the finished HDR scene (raw mean `0.310 / 0.135 / 0.045`) into a flat `16.000`
+across the whole surface. Tone mapping and bloom then show that as the grey wash with an elliptical glow.
+
+The depth buffer the same pass samples (`1EDA0000`, `k_24_8_FLOAT`) is healthy (100 % non-zero), so the missing piece is
+the mask, not depth decoding.
+
+Fix, in `sdk/src/graphics/vulkan/command_processor.cpp`:
+
+```cpp
+REXCVAR_DEFINE_BOOL(vulkan_rottr_skip_empty_fog_pass, true, "GPU/Vulkan", …);
+// for ps 6552BFF0A8D3AC16: sample the 1,843,200 bytes at 1F6B0000 once per frame;
+// four or fewer non-zero samples -> the mask was never produced -> drop this draw.
+```
+
+With the mask present the pass still draws, so in-game atmosphere is unchanged. Before/after on a 210 s run:
+`67.9 / 158 colours` (grey wash) versus `53.4 / 182`, `34.6 / 183`, `62.4 / 193`, `34.7 / 208` at 48/96/121/169 s.
 
 ---
 
@@ -79,20 +116,22 @@ No game code, XEX, or asset is stored in this repository, and no prebuilt binary
 | `tools/pc-harness/` | The PC debug ring: build script, run scripts, screenshot/statistics helpers used for the render investigation. |
 | `huecos.toml` | 631 code-gap declarations, each validated by codegen. Valid only for the game version above. |
 | `analysis_overrides.toml` | Manual overrides for functions codegen cannot infer. |
-| `patches/` | The render fix: full unified diff, the two annotated source fragments to insert by hand, and SHA-256 of the patched files. |
+| `patches/` | The 2026-12-22 render fix: full unified diff, the annotated source fragments, SHA-256 of the patched files. |
 | `sdk/` | **Complete** patched copies of the three SDK sources this port modifies (see below). |
-| `docs/` | Build notes, gap analysis, the 2026-12-22 render status, the lab notebook, a bilingual screenshot index, and 12 evidence images. |
+| `docs/` | Build notes, gap analysis, both render status documents, the lab notebook (sections 1–24), a bilingual screenshot index, and the evidence images. |
 | `*-result.json`, `dependencies.lock.json` | Checkpoints left by each pipeline stage (historical, not re-run by CI). |
 
 Not in the repository: game files, the original XEX, code generated from it, build objects, NRO/NSP images, console keys.
 
 ---
 
-## The one source change that matters
+## The source changes that matter
 
-The SDK's Vulkan texture cache had no equivalent of Xenia's dirty-render-target tracking: after a resolve read the
-guest memory back, the texture cache kept serving its own stale copy, so anything the guest later wrote into that
-memory was never sampled. Fix (in `sdk/src/graphics/vulkan/command_processor.cpp`, at the readback write-back):
+Both live in `sdk/src/graphics/vulkan/command_processor.cpp`, and the complete patched files are committed under `sdk/`.
+
+**1. Resolved ranges invalidate textures (2026-12-22).** The SDK's Vulkan texture cache had no equivalent of Xenia's
+dirty-render-target tracking: after a resolve read the guest memory back, the cache kept serving its own stale copy, so
+anything the guest later wrote there was never sampled. At the readback write-back:
 
 ```cpp
 std::memcpy(destination, readback.mapped_data[read_index], written_length);
@@ -101,13 +140,11 @@ if (written_length && REXCVAR_GET(vulkan_rottr_resolve_marks_textures)) {
 }
 ```
 
-with `REXCVAR_DEFINE_BOOL(vulkan_rottr_resolve_marks_textures, true, "GPU/Vulkan", …)` and the existing
-`MarkRangeAsResolved` from `sdk/src/graphics/pipeline/texture/cache.cpp`. Effects measured with this enabled are in the
-status document; it is on by default.
+**2. Empty atmosphere mask guard (2026-12-23).** As described above: `vulkan_rottr_skip_empty_fog_pass`, on by default.
 
-If your SDK checkout differs from the one this repo pins, do **not** `git apply` the 228 KB diff blindly — insert the
-two fragments from `patches/FIX-2026-12-22-zh.md` instead. The three patched files are also committed whole under
-`sdk/`, and `patches/SHA256-zh.md` lists their hashes.
+If your SDK checkout differs from the one this repo pins, do **not** `git apply` a diff blindly — insert the fragments
+from `patches/FIX-2026-12-22-zh.md`, or copy the three files from `sdk/` (their hashes are in `patches/SHA256-zh.md`).
+The 2026-12-23 change is small and documented line by line in `docs/RENDER-STATUS-2026-12-23-zh-en.md`.
 
 ---
 
@@ -139,12 +176,10 @@ export LD_LIBRARY_PATH=/path/to/sdk/out/linux-amd64
 ```
 
 Useful debugging flags (all optional): `--vulkan_submission_diagnostics=true`,
-`--vulkan_rottr_chain_probe_s=<seconds>`, `--vulkan_rottr_resolve_marks_textures=false` (A/B the fix),
-`--vulkan_rottr_small_resolve_max_size=<bytes>`, `--nfsmw_captura_cada_s=<seconds>` + `--nfsmw_captura_max=<n>`
-(periodic 1280×720 screenshots into `capturas/`), `--input_script="95:START@1,101:START@1,140:A@0.5"`
-(scripted controller input to get past the title screens unattended).
-
-Expect ~1 fps on `llvmpipe`. Any real GPU changes the picture completely and is worth trying first.
+`--vulkan_rottr_hdr_chain_s=<seconds>`, `--vulkan_rottr_skip_empty_fog_pass=false` (A/B the 2026-12-23 fix),
+`--vulkan_rottr_resolve_marks_textures=false` (A/B the 2026-12-22 fix), `--nfsmw_captura_cada_s=<seconds>` +
+`--nfsmw_captura_max=<n>` (periodic 1280×720 screenshots into `capturas/`), `--input_script="20:START@0.3,28:A@0.3"`
+(scripted controller input to get past the title screens unattended), `--input_script_sticks=<seconds>` (camera drift).
 
 ---
 
@@ -159,11 +194,11 @@ checked. The Switch build does **not** yet apply the Title Update or mount DLC. 
 
 ## Known issues
 
-- 3D frames are a glow, not a scene (see Status). The 3D G-buffer itself is correct — verified pixel by pixel on the
-  menu room: walls, desk, monitor, bookshelf, lamp are all there in `0x2D0` frame 0.
+- Menus and the attract loop render dark (the atmosphere mask is unproduced there, so the guarded pass is dropped).
+- An occasional large pure-black quad in game.
+- Menu/HUD text does not draw yet.
 - `MmAllocatePhysicalMemoryEx` fails 16 times and `BaseHeap::Alloc` 54 times at startup (size `0x10000` each); effect
   not yet confirmed.
-- Menu/HUD text never draws, because the composite is starved of a correct scene image upstream.
 - Performance on software Vulkan is not representative of hardware.
 
 ---
