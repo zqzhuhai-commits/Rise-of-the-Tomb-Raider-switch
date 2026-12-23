@@ -6,6 +6,7 @@
 </p>
 
 <p align=center>
+  <img src="docs/imgs/16-gameplay-202s.png" width="32%" alt="3D scene rendering in game, 202 s, lamp and bloom present">
   <img src="docs/imgs/15-gameplay-163s.png" width="32%" alt="3D scene rendering in game">
   <img src="docs/imgs/13-scene-draw12.png" width="32%" alt="3D scene draw replay">
   <img src="docs/imgs/07-cg-ok-40s.png" width="32%" alt="Bink video playing">
