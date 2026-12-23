@@ -2295,21 +2295,34 @@ void VulkanRenderTargetCache::LogDiagnosticColorAttachmentReadback() {
                 100.0 * double(nonzero_alpha) / pixel_count, data[0], data[1], data[2], data[3],
                 channel8(pixel_count / 2, 0), channel8(pixel_count / 2, 1),
                 channel8(pixel_count / 2, 2), channel8(pixel_count / 2, 3));
+    // Name every capture after the guest base and extent it actually came from. The old hardcoded
+    // "rt388" names lied whenever a slot captured a different target: the 0x2D0 (UI layer) snapshot
+    // was written to a file called rottr_rt388_after_00a2.ppm, so a scene image could be read as a
+    // UI-layer dump. With the base in the name that mistake cannot happen again.
+    std::string capture_path_storage;
+    std::string alpha_capture_path_storage;
     const char* capture_path = nullptr;
     const char* alpha_capture_path = nullptr;
     std::string all_targets_path;
-    switch (sample) {
-      case 0: capture_path = "/mnt/d/Codex/rottr-nx-port/out/pc_runs/rottr_rt388_after_00a2.ppm"; break;
-      case 1: capture_path = "/mnt/d/Codex/rottr-nx-port/out/pc_runs/rottr_rt388_after_7abd.ppm"; break;
-      case 2: capture_path = "/mnt/d/Codex/rottr-nx-port/out/pc_runs/rottr_rt388_before_7abd.ppm"; break;
-      case 3: capture_path = "/mnt/d/Codex/rottr-nx-port/out/pc_runs/rottr_rt388_after_writer727.ppm"; break;
-      case 4: capture_path = "/mnt/d/Codex/rottr-nx-port/out/pc_runs/rottr_rt388_after_writer728.ppm"; break;
-      case 5: capture_path = "/mnt/d/Codex/rottr-nx-port/out/pc_runs/rottr_rt388_after_writer729.ppm"; break;
-      case 6: capture_path = "/mnt/d/Codex/rottr-nx-port/out/pc_runs/rottr_rt388_after_writer730.ppm"; break;
-      case 7:
-        capture_path = "/mnt/d/Codex/rottr-nx-port/out/pc_runs/rottr_rt388_after_bfb0155e.ppm";
-        alpha_capture_path = "/mnt/d/Codex/rottr-nx-port/out/pc_runs/rottr_rt388_after_bfb0155e_alpha.ppm";
-        break;
+    {
+      const bool capture_slot_is_bfb = sample == 7;
+      capture_path_storage = fmt::format(
+          "/mnt/d/Codex/rottr-nx-port/out/pc_runs/rottr_cap_s{}_{:03X}_{}x{}_f{}{}.ppm", sample,
+          diagnostic_color_readback_slot_bases_[sample],
+          diagnostic_color_readback_slot_width_[sample],
+          diagnostic_color_readback_slot_height_[sample],
+          diagnostic_color_readback_slot_format_[sample],
+          capture_slot_is_bfb ? "_bfb0155e" : "");
+      capture_path = capture_path_storage.c_str();
+      if (capture_slot_is_bfb) {
+        alpha_capture_path_storage = fmt::format(
+            "/mnt/d/Codex/rottr-nx-port/out/pc_runs/rottr_cap_s{}_{:03X}_{}x{}_f{}_alpha.ppm",
+            sample, diagnostic_color_readback_slot_bases_[sample],
+            diagnostic_color_readback_slot_width_[sample],
+            diagnostic_color_readback_slot_height_[sample],
+            diagnostic_color_readback_slot_format_[sample]);
+        alpha_capture_path = alpha_capture_path_storage.c_str();
+      }
     }
     // The chain probe samples every full-screen pass in one frame; writing a 2.7 MB image per
     // sample would dwarf the log it is meant to explain.

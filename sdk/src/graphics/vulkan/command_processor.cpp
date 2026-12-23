@@ -5262,9 +5262,50 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t 
                                           log_fetch.size_2d.width + 1,
                                           log_fetch.size_2d.height + 1);
           }
-          REXGPU_INFO("[ROTTR draws to base] n={} base={:03X} ps={:016X} fmt={} pitch={} idx={}{}",
+          // Whether the textures this UI draw samples actually hold anything at the moment it draws
+          // decides the whole "logo / menu / spinner missing" question: an atlas that is all zeros
+          // means the content never reached guest memory; a full one means the sampler or the format
+          // is wrong. Sampled strided over the whole declared extent so a mostly-empty page shows.
+          std::string log_texture_stats;
+          for (uint32_t log_stat_tf = 0; log_stat_tf < 2; ++log_stat_tf) {
+            const xenos::xe_gpu_texture_fetch_t log_stat_fetch = regs.GetTextureFetch(log_stat_tf);
+            if (log_stat_fetch.type != xenos::FetchConstantType::kTexture) {
+              continue;
+            }
+            const uint8_t* log_stat_raw =
+                memory_->TranslatePhysical(uint64_t(log_stat_fetch.base_address) << 12);
+            if (!log_stat_raw) {
+              log_texture_stats += fmt::format(" tf{}bytes=unmapped", log_stat_tf);
+              continue;
+            }
+            const uint32_t log_stat_width = log_stat_fetch.size_2d.width + 1;
+            const uint32_t log_stat_height = log_stat_fetch.size_2d.height + 1;
+            const uint64_t log_stat_dwords =
+                (uint64_t(log_stat_width) * log_stat_height * 4) / 4;
+            const uint32_t* const log_stat_words = reinterpret_cast<const uint32_t*>(log_stat_raw);
+            uint32_t log_stat_zero = 0;
+            uint32_t log_stat_min = 0xFFFFFFFFu;
+            uint32_t log_stat_max = 0;
+            uint64_t log_stat_sum = 0;
+            constexpr uint32_t kLogStatSamples = 4096;
+            for (uint32_t log_stat_i = 0; log_stat_i < kLogStatSamples; ++log_stat_i) {
+              const uint64_t log_stat_index =
+                  log_stat_dwords ? (uint64_t(log_stat_i) * log_stat_dwords / kLogStatSamples) : 0;
+              const uint32_t log_stat_value = log_stat_words[log_stat_index];
+              log_stat_zero += log_stat_value == 0;
+              log_stat_min = std::min(log_stat_min, log_stat_value);
+              log_stat_max = std::max(log_stat_max, log_stat_value);
+              log_stat_sum += log_stat_value;
+            }
+            log_texture_stats += fmt::format(
+                " tf{}bytes zero={}/{} min={:08X} max={:08X} mean={:.1f}", log_stat_tf,
+                log_stat_zero, kLogStatSamples, log_stat_min, log_stat_max,
+                double(log_stat_sum) / double(kLogStatSamples));
+          }
+          REXGPU_INFO("[ROTTR draws to base] n={} base={:03X} ps={:016X} fmt={} pitch={} idx={}{}{}",
                       log_seen_count, log_base, log_hash, uint32_t(log_color_info.color_format),
-                      log_surface_info.surface_pitch, index_count, log_fetch_line);
+                      log_surface_info.surface_pitch, index_count, log_fetch_line,
+                      log_texture_stats);
         }
       }
     }
