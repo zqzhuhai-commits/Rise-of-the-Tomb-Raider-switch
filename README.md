@@ -6,7 +6,7 @@
 </p>
 
 <p align=center>
-  <img src="docs/imgs/14-gameplay-121s.png" width="32%" alt="3D 场景正常渲染（游戏内）">
+  <img src="docs/imgs/15-gameplay-163s.png" width="32%" alt="3D 场景正常渲染（游戏内 163 s）">
   <img src="docs/imgs/13-scene-draw12.png" width="32%" alt="3D 场景单 draw 重放">
   <img src="docs/imgs/07-cg-ok-40s.png" width="32%" alt="Bink CG 正常播放">
 </p>
