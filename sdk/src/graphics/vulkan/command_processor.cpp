@@ -346,6 +346,11 @@ REXCVAR_DEFINE_INT32(vulkan_rottr_small_resolve_max_size, 0x40000, "GPU/Vulkan",
     .range(0x100, 0x400000);
 // ROTTR: comma-separated shader hashes whose SPIR-V, ucode and disassembly are written to
 // out/pc_runs/dump_<hash>.{spv,ucode.bin,ucode.txt} the first time they are translated.
+REXCVAR_DEFINE_BOOL(vulkan_rottr_keep_ps_always, false, "GPU/Vulkan",
+                    "ROTTR: keep the bound pixel shader even when ucode analysis says it writes no "
+                    "colour, so UI draws that rely on it are not rasterised without a fragment "
+                    "stage")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_STRING(vulkan_rottr_dump_shader_hashes, "", "GPU/Vulkan",
                       "ROTTR: comma-separated shader hashes to dump SPIR-V and ucode for")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
@@ -4354,15 +4359,26 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t 
     return true;
   }
   VulkanShader* pixel_shader = nullptr;
+  // Diagnostic only: remember whether a pixel shader was bound at the register level, and whether it
+  // was discarded by the "not needed with rasterization" optimisation, so the draw listing can tell
+  // "the guest bound nothing" apart from "we dropped a bound shader".
+  uint64_t rottr_dbgreg_ps_hash = 0;
+  bool rottr_dbgreg_ps_nulled_by_needed = false;
+  VulkanShader* rottr_dbgreg_ps_shader = nullptr;
   if (is_rasterization_done) {
     // See xenos::EdramMode for explanation why the pixel shader is only used
     // when it's kColorDepth here.
     if (edram_mode == xenos::EdramMode::kColorDepth) {
       pixel_shader = static_cast<VulkanShader*>(active_pixel_shader());
       if (pixel_shader) {
+        rottr_dbgreg_ps_hash = pixel_shader->ucode_data_hash();
+        rottr_dbgreg_ps_shader = pixel_shader;
         pipeline_cache_->AnalyzeShaderUcode(*pixel_shader);
         if (!draw_util::IsPixelShaderNeededWithRasterization(*pixel_shader, regs)) {
-          pixel_shader = nullptr;
+          rottr_dbgreg_ps_nulled_by_needed = true;
+          if (!REXCVAR_GET(vulkan_rottr_keep_ps_always)) {
+            pixel_shader = nullptr;
+          }
         }
       }
     }
@@ -5113,10 +5129,17 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t 
           }
           REXGPU_INFO(
               "[ROTTR draw frame] frame={} draw={} base={:03X} ps={:016X} vs={:016X} idx={} "
+              "psreg={:016X} psnull={} ec={} cm={:04X} wct={:02X} kill={} prim={} "
               "blend={:08X} fmt={} pitch={}{}",
               frame_current_, log_draw_frame_count, log_draw_frame_target,
               pixel_shader ? pixel_shader->ucode_data_hash() : uint64_t(0),
               vertex_shader ? vertex_shader->ucode_data_hash() : uint64_t(0), index_count,
+              rottr_dbgreg_ps_hash, rottr_dbgreg_ps_nulled_by_needed ? 1 : 0,
+              uint32_t(regs.Get<reg::RB_MODECONTROL>().edram_mode),
+              regs[XE_GPU_REG_RB_COLOR_MASK] & 0xFFFFu,
+              rottr_dbgreg_ps_shader ? rottr_dbgreg_ps_shader->writes_color_targets() : 0,
+              (rottr_dbgreg_ps_shader && rottr_dbgreg_ps_shader->kills_pixels()) ? 1 : 0,
+              uint32_t(regs.Get<reg::VGT_DRAW_INITIATOR>().prim_type),
               regs.Get<reg::RB_BLENDCONTROL>(reg::RB_BLENDCONTROL::rt_register_indices[0]).value,
               uint32_t(log_draw_frame_color_info.color_format),
               regs.Get<reg::RB_SURFACE_INFO>().surface_pitch, log_draw_frame_fetches);
@@ -5240,18 +5263,42 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t 
                                 (uint32_t(log_color_info.color_base_bit_11) << 11);
       if (log_base == uint32_t(log_draws_base)) {
         static std::array<uint64_t, 128> log_seen_hashes = {};
+        static std::array<uint32_t, 128> log_seen_tf0 = {};
+        static std::array<uint32_t, 128> log_seen_repeats = {};
         static uint32_t log_seen_count = 0;
+        static const std::chrono::steady_clock::time_point log_seen_origin =
+            std::chrono::steady_clock::now();
         const uint64_t log_hash = pixel_shader->ucode_data_hash();
-        bool log_known = false;
+        // Key the deduplication on the shader *and* the address of its first texture: the texture
+        // cache relocates UI pages (a font page seen at 1B7E0000 early can be sampled from 1B838000
+        // later), and a relocated page may have lost its contents. Logging a few repeats per
+        // (shader, address) pair turns the listing into a timeline of when each page went empty.
+        const uint32_t log_tf0_key = regs.GetTextureFetch(0).base_address;
+        int32_t log_slot = -1;
         for (uint32_t log_index = 0; log_index < log_seen_count; ++log_index) {
-          if (log_seen_hashes[log_index] == log_hash) {
-            log_known = true;
+          if (log_seen_hashes[log_index] == log_hash && log_seen_tf0[log_index] == log_tf0_key) {
+            log_slot = int32_t(log_index);
             break;
           }
         }
-        if (!log_known && log_seen_count < log_seen_hashes.size()) {
+        bool log_emit = false;
+        if (log_slot >= 0) {
+          if (log_seen_repeats[log_slot] < 6) {
+            ++log_seen_repeats[log_slot];
+            log_emit = true;
+          }
+        } else if (log_seen_count < log_seen_hashes.size()) {
+          log_slot = int32_t(log_seen_count);
           log_seen_hashes[log_seen_count] = log_hash;
+          log_seen_tf0[log_seen_count] = log_tf0_key;
+          log_seen_repeats[log_seen_count] = 1;
           ++log_seen_count;
+          log_emit = true;
+        }
+        if (log_emit) {
+          const double log_seen_elapsed =
+              std::chrono::duration<double>(std::chrono::steady_clock::now() - log_seen_origin)
+                  .count();
           const auto log_surface_info = regs.Get<reg::RB_SURFACE_INFO>();
           std::string log_fetch_line;
           for (uint32_t log_tf = 0; log_tf < 3; ++log_tf) {
@@ -5302,10 +5349,12 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t 
                 log_stat_zero, kLogStatSamples, log_stat_min, log_stat_max,
                 double(log_stat_sum) / double(kLogStatSamples));
           }
-          REXGPU_INFO("[ROTTR draws to base] n={} base={:03X} ps={:016X} fmt={} pitch={} idx={}{}{}",
-                      log_seen_count, log_base, log_hash, uint32_t(log_color_info.color_format),
-                      log_surface_info.surface_pitch, index_count, log_fetch_line,
-                      log_texture_stats);
+          REXGPU_INFO(
+              "[ROTTR draws to base] n={} t={:.1f}s rep={} base={:03X} ps={:016X} fmt={} pitch={} "
+              "idx={}{}{}",
+              log_seen_count, log_seen_elapsed, log_seen_repeats[log_slot], log_base, log_hash,
+              uint32_t(log_color_info.color_format), log_surface_info.surface_pitch, index_count,
+              log_fetch_line, log_texture_stats);
         }
       }
     }
