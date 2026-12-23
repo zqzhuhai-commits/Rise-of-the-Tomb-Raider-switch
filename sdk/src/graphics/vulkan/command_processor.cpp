@@ -94,6 +94,12 @@ REXCVAR_DEFINE_BOOL(vulkan_rottr_skip_empty_fog_pass, true, "GPU/Vulkan",
                     "Rise of the Tomb Raider: drop the depth fog pass while its half-resolution "
                     "atmosphere mask is completely empty, since its constant fallback floods the "
                     "HDR composition surface");
+// The same empty mask also feeds the volumetric/atmosphere passes. Dropping those does remove the
+// solid black quad they paint, but it also removes the scene's atmospheric lift, so this stays off
+// until the mask itself is produced (see docs/RENDER-STATUS-2026-12-23-zh-en.md).
+REXCVAR_DEFINE_BOOL(vulkan_rottr_skip_empty_fog_samplers, false, "GPU/Vulkan",
+                    "Rise of the Tomb Raider: drop every draw that samples the empty atmosphere "
+                    "mask (removes the black quad, also removes the atmospheric lighting)");
 REXCVAR_DEFINE_DOUBLE(vulkan_rottr_resolve_content_probe_s, -1.0, "GPU/Vulkan",
                       "Diagnostic only: after this many seconds, log the guest content a resolve "
                       "readback leaves behind (the CPU side of every resolved texture)");
@@ -4820,39 +4826,55 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t 
       }
     }
   }
-  // Rise of the Tomb Raider: the depth fog pass samples a half-resolution atmosphere mask at
-  // 1F6B0000, and when that mask is empty the shader falls back to a constant 16.0 pushed into
-  // a near-zero alpha, which the "src + dst * SRC_ALPHA" blend turns into a flat 16.0 across
-  // the whole 1280-wide HDR composition surface. Drop the draw while the mask has no content.
-  if (REXCVAR_GET(vulkan_rottr_skip_empty_fog_pass) && pixel_shader &&
-      pixel_shader->ucode_data_hash() == UINT64_C(0x6552BFF0A8D3AC16)) {
+  // Rise of the Tomb Raider: several half-resolution passes sample a 640x360 16_16_16_16
+  // "atmosphere mask" at 1F6B0000. When that buffer has no content the depth fog pass falls back
+  // to a constant 16.0 pushed into a near-zero alpha, which the "src + dst * SRC_ALPHA" blend
+  // turns into a flat 16.0 across the whole 1280-wide HDR composition surface, and the later
+  // atmosphere/volumetric passes that read the same buffer paint solid black quads instead of a
+  // soft medium. Nothing in the frame ever writes that address as 64bpp in this port, so drop
+  // every draw that samples it while it is empty rather than letting it poison the frame.
+  if (REXCVAR_GET(vulkan_rottr_skip_empty_fog_pass) && pixel_shader) {
     constexpr uint32_t kRottrFogMaskAddress = 0x1F6B0000;
     constexpr uint32_t kRottrFogMaskBytes = 640 * 360 * 8;
-    static uint32_t rottr_fog_guard_frame = UINT32_MAX;
-    static bool rottr_fog_guard_empty = false;
-    if (rottr_fog_guard_frame != frame_current_) {
-      rottr_fog_guard_frame = frame_current_;
-      const bool mask_readable =
-          shared_memory_->RequestRange(kRottrFogMaskAddress, kRottrFogMaskBytes);
-      const uint8_t* const mask_bytes =
-          mask_readable ? shared_memory_->TranslatePhysicalReadOnly(kRottrFogMaskAddress)
-                        : nullptr;
-      uint32_t mask_nonzero = 0;
-      for (uint32_t offset = 0; mask_bytes && offset < kRottrFogMaskBytes; offset += 4096) {
-        mask_nonzero += mask_bytes[offset] != 0;
-      }
-      // A real atmosphere mask covers most of the frame, so only a handful of non-zero samples
-      // means the buffer was never filled for this state (menu, attract loop, scene change).
-      rottr_fog_guard_empty = !mask_bytes || mask_nonzero <= 4;
+    bool samples_fog_mask =
+        pixel_shader->ucode_data_hash() == UINT64_C(0x6552BFF0A8D3AC16);
+    for (uint32_t fetch_index = 0;
+         fetch_index < 4 && !samples_fog_mask && REXCVAR_GET(vulkan_rottr_skip_empty_fog_samplers);
+         ++fetch_index) {
+      const xenos::xe_gpu_texture_fetch_t fetch = regs.GetTextureFetch(fetch_index);
+      samples_fog_mask = (fetch.base_address << 12) == kRottrFogMaskAddress &&
+                         fetch.format == xenos::TextureFormat::k_16_16_16_16 &&
+                         fetch.size_2d.width + 1 == 640 && fetch.size_2d.height + 1 == 360;
     }
-    if (rottr_fog_guard_empty) {
-      static uint32_t rottr_fog_guard_logged = 0;
-      if (rottr_fog_guard_logged < 3) {
-        ++rottr_fog_guard_logged;
-        REXGPU_INFO("[ROTTR fog guard] frame={} skipped the fog pass, mask at {:08X} is empty",
-                    frame_current_, kRottrFogMaskAddress);
+    if (samples_fog_mask) {
+      static uint32_t rottr_fog_guard_frame = UINT32_MAX;
+      static bool rottr_fog_guard_empty = false;
+      if (rottr_fog_guard_frame != frame_current_) {
+        rottr_fog_guard_frame = frame_current_;
+        const bool mask_readable =
+            shared_memory_->RequestRange(kRottrFogMaskAddress, kRottrFogMaskBytes);
+        const uint8_t* const mask_bytes =
+            mask_readable ? shared_memory_->TranslatePhysicalReadOnly(kRottrFogMaskAddress)
+                          : nullptr;
+        uint32_t mask_nonzero = 0;
+        for (uint32_t offset = 0; mask_bytes && offset < kRottrFogMaskBytes; offset += 4096) {
+          mask_nonzero += mask_bytes[offset] != 0;
+        }
+        // A real atmosphere mask covers most of the frame, so only a handful of non-zero samples
+        // means the buffer was never filled for this state (menu, attract loop, scene change).
+        rottr_fog_guard_empty = !mask_bytes || mask_nonzero <= 4;
       }
-      return true;
+      if (rottr_fog_guard_empty) {
+        static uint32_t rottr_fog_guard_logged = 0;
+        if (rottr_fog_guard_logged < 8) {
+          ++rottr_fog_guard_logged;
+          REXGPU_INFO(
+              "[ROTTR fog guard] frame={} ps={:016X} skipped, the atmosphere mask at {:08X} is "
+              "empty",
+              frame_current_, pixel_shader->ucode_data_hash(), kRottrFogMaskAddress);
+        }
+        return true;
+      }
     }
   }
   // Diagnostic only: keep only the first N draws of a frame into one EDRAM base and drop the rest,
