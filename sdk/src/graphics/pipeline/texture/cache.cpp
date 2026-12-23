@@ -30,6 +30,13 @@ REXCVAR_DEFINE_INT32(texture_cache_memory_limit_render_to_texture, 24, "GPU",
                      "Texture cache memory limit for render-to-texture (MB)")
     .range(1, 256)
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_INT32(vulkan_rottr_1f6b0_linear8, 0, "GPU/Vulkan",
+                     "Rise of the Tomb Raider: how to read the half-resolution atmosphere pool "
+                     "1F6B0000, whose resolves write 16-bit float formats while the fetch constant "
+                     "claims a tiled 640x360 k_16_16_16_16 texture. 0 = leave the fetch alone, "
+                     "1 = linear 8-bit, 2 = tiled 8-bit, 3 = k_16_16_16_16_FLOAT, 4 = k_16_16_FLOAT")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload)
+    .range(0, 4);
 
 REXCVAR_DEFINE_INT32(texture_cache_memory_limit_soft, 384, "GPU",
                      "Soft texture cache memory limit (MB)")
@@ -1009,6 +1016,36 @@ void TextureCache::BindingInfoFromFetchConstant(const xenos::xe_gpu_texture_fetc
   }
 
   xenos::TextureFormat format = GetBaseFormat(fetch.format);
+  uint32_t key_pitch = fetch.pitch;
+  bool key_tiled = fetch.tiled;
+  // ROTTR: 1F6B0000 is a half-resolution staging pool that a resolve refills from the HDR
+  // composition surface as a linear 8-bit 640x360 image, yet the atmosphere passes fetch it as a
+  // tiled 640x360 k_16_16_16_16 texture. Decoded that way the buffer reads as empty, so those
+  // passes take their constant branch and paint black quads / drop the warm lift. Read the pool the
+  // way it is written instead.
+  const int32_t mask_pool_mode = REXCVAR_GET(vulkan_rottr_1f6b0_linear8);
+  if (mask_pool_mode != 0 && base_page == 0x1F6B0 && width_minus_1 == 639 &&
+      height_minus_1 == 359) {
+    switch (mask_pool_mode) {
+      case 1:
+        format = xenos::TextureFormat::k_8_8_8_8;
+        key_tiled = false;
+        // The linear rows are 640 RGBA8 texels wide; the pitch field counts 32-byte units.
+        key_pitch = 640 * 4 / 32;
+        break;
+      case 2:
+        format = xenos::TextureFormat::k_8_8_8_8;
+        break;
+      case 3:
+        format = xenos::TextureFormat::k_16_16_16_16_FLOAT;
+        break;
+      case 4:
+        format = xenos::TextureFormat::k_16_16_FLOAT;
+        break;
+      default:
+        break;
+    }
+  }
 
   key_out.base_page = base_page;
   key_out.mip_page = mip_page;
@@ -1016,9 +1053,9 @@ void TextureCache::BindingInfoFromFetchConstant(const xenos::xe_gpu_texture_fetc
   key_out.width_minus_1 = width_minus_1;
   key_out.height_minus_1 = height_minus_1;
   key_out.depth_or_array_size_minus_1 = depth_or_array_size_minus_1;
-  key_out.pitch = fetch.pitch;
+  key_out.pitch = key_pitch;
   key_out.mip_max_level = mip_max_level;
-  key_out.tiled = fetch.tiled;
+  key_out.tiled = key_tiled;
   key_out.packed_mips = fetch.packed_mips;
   key_out.format = format;
   key_out.endianness = fetch.endianness;
