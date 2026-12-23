@@ -55,3 +55,24 @@ This frame shows a black quad with correct perspective and window-mullion lines 
 
 截图落在运行目录的 `capturas/`，文件名带秒数。宿主只有软件 Vulkan 时整机约 1.0–1.5 fps，所以"第 120 秒"对应的是游戏内很早的一段过场。
 Screenshots land in `capturas/` with the elapsed seconds in the name. With software Vulkan the run is ~1.0–1.5 fps, so "120 s" is still a very early moment in the game.
+
+## 2026-12-23：3D 画面修好之后 / After the 2026-12-23 3D fix
+
+![gameplay at 121 s](imgs/14-gameplay-121s.png)
+
+`imgs/14-gameplay-121s.png` — 210 秒游玩、第 121 秒：完整书房（地图墙 `RUSSIA / EASTERN EUROPE`、"DISGRACED!" 剪报板、自行车、老板椅、书桌、笔记本蓝屏、台灯、书架、纸箱、地毯）。整图均值 62.4、193 色；同一场景在修复前是 67.9 均值 / 158 色的"灰底 + 大椭圆"。
+121 s of the 210 s run: the whole study (map boards, "DISGRACED!" clipping wall, bicycle, chair, desk, laptop with a blue screen, lamp, bookshelf, boxes, rug). Frame mean 62.4 with 193 distinct colours; the same scene before the fix was a flat grey wash with a large elliptical glow (mean 67.9, 158 colours).
+
+复现 / Reproduce:
+
+```bash
+./renut --game_data_root=<game_root> --update_data_root=<update_root> \
+  --gpu_plugin=xenos --readback_resolve=full --async_shader_compilation=false \
+  --gamma_render_target_as_unorm16=false \
+  --vulkan_submission_diagnostics=true \
+  --nfsmw_captura_cada_s=12 --nfsmw_captura_max=18 \
+  --input_script="20:START@0.3,28:A@0.3,40:A@0.3,100:START@0.3,104:A@0.3" --input_script_sticks=105
+```
+
+其余实拍帧（48 s / 96 s / 169 s / 206 s，均值 53.4 / 34.6 / 34.7 / 31.9）与逐帧数值见 `RENDER-STATUS-2026-12-23-zh-en.md`。
+The other frames (48 / 96 / 169 / 206 s) and their numbers are in `RENDER-STATUS-2026-12-23-zh-en.md`.
