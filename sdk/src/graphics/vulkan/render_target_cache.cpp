@@ -60,6 +60,14 @@ REXCVAR_DEFINE_BOOL(vulkan_rottr_all_targets_probe, false, "GPU",
 REXCVAR_DEFINE_INT32(vulkan_rottr_all_targets_base, -1, "GPU",
                      "ROTTR: restrict vulkan_rottr_all_targets_probe to this EDRAM base, in tiles")
     .range(-1, 0x7FFF);
+// ROTTR: the final composite's tf0 points at guest memory that only depth resolves write to, so the
+// "scene" it tone maps is a resolved depth buffer. Dropping the depth resolves tells whether a
+// colour copy into the same range then survives (and the picture becomes a scene) or whether the
+// range is written by the depth resolve alone.
+REXCVAR_DEFINE_BOOL(vulkan_rottr_skip_depth_resolve, false, "GPU/Vulkan",
+                    "ROTTR: diagnostic - drop resolves that copy depth, to test who owns their "
+                    "destination range")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 // DEFINE_string(
 //     render_target_path_vulkan, "",
@@ -1220,6 +1228,18 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
   if (!resolve_info.coordinate_info.width_div_8 || !resolve_info.height_div_8) {
     return true;
   }
+  if (REXCVAR_GET(vulkan_rottr_skip_depth_resolve) && resolve_info.IsCopyingDepth()) {
+    static uint32_t skipped_depth_resolves = 0;
+    if (skipped_depth_resolves < 8) {
+      ++skipped_depth_resolves;
+      REXGPU_INFO("[ROTTR skip depth resolve] {} dest={:08X} fmt={} extent={}x{}", 
+                  skipped_depth_resolves, resolve_info.copy_dest_base,
+                  uint32_t(resolve_info.copy_dest_info.copy_dest_format),
+                  resolve_info.coordinate_info.width_div_8 * 8,
+                  resolve_info.height_div_8 * 8);
+    }
+    return true;
+  }
   if (diagnostic_enabled_ && resolve_info.copy_dest_base == 0x1F6B0000 &&
       resolve_info.coordinate_info.width_div_8 * 8 == 640 &&
       resolve_info.height_div_8 * 8 == 360) {
@@ -2221,6 +2241,45 @@ void VulkanRenderTargetCache::LogDiagnosticColorAttachmentReadback() {
       nonzero_rgb += rgba[0] || rgba[1] || rgba[2];
       nonzero_alpha += rgba[3] != 0;
     }
+    // ROTTR: a floating point target clamps to white in the 8-bit statistics above, which hides
+    // whether the pass that filled it is over bright or just fine. Report the raw values too.
+    if (format == VK_FORMAT_R16G16B16A16_SFLOAT ||
+        format == VK_FORMAT_R16G16B16A16_UNORM) {
+      double raw_sum[3]{};
+      float raw_min[3] = {1.0e30f, 1.0e30f, 1.0e30f};
+      float raw_max[3] = {-1.0e30f, -1.0e30f, -1.0e30f};
+      uint64_t raw_count = 0;
+      for (uint64_t pixel = 0; pixel < pixel_count; pixel += 23) {
+        for (uint32_t channel = 0; channel < 3; ++channel) {
+          float component;
+          if (format == VK_FORMAT_R16G16B16A16_UNORM) {
+            uint16_t value;
+            std::memcpy(&value, data + pixel * bytes_per_pixel + channel * 2, sizeof(value));
+            component = float(uint32_t(value)) / 65535.0f;
+          } else {
+            uint16_t value;
+            std::memcpy(&value, data + pixel * bytes_per_pixel + channel * 2, sizeof(value));
+            component = rex::xenos_half_to_float(value);
+            if (!std::isfinite(component)) continue;
+          }
+          raw_sum[channel] += double(component);
+          raw_min[channel] = std::min(raw_min[channel], component);
+          raw_max[channel] = std::max(raw_max[channel], component);
+        }
+        ++raw_count;
+      }
+      if (raw_count) {
+        REXGPU_INFO("[ROTTR hdr stats] sample={} base={:03X} {}x{} fmt={} raw_mean={:.3f}/{:.3f}/"
+                    "{:.3f} raw_min={:.3f}/{:.3f}/{:.3f} raw_max={:.3f}/{:.3f}/{:.3f}",
+                    sample, diagnostic_color_readback_slot_bases_[sample],
+                    diagnostic_color_readback_slot_width_[sample],
+                    diagnostic_color_readback_slot_height_[sample], uint32_t(format),
+                    raw_sum[0] / double(raw_count), raw_sum[1] / double(raw_count),
+                    raw_sum[2] / double(raw_count), double(raw_min[0]), double(raw_min[1]),
+                    double(raw_min[2]), double(raw_max[0]), double(raw_max[1]),
+                    double(raw_max[2]));
+      }
+    }
     const uint64_t center = (uint64_t(diagnostic_color_readback_slot_height_[sample] / 2) *
                              diagnostic_color_readback_slot_width_[sample] +
                              diagnostic_color_readback_slot_width_[sample] / 2) *
@@ -2667,6 +2726,22 @@ RenderTargetCache::RenderTarget* VulkanRenderTargetCache::CreateRenderTarget(Ren
         image_create_info.extent.width, image_create_info.extent.height,
         uint32_t(1) << uint32_t(key.msaa_samples), key.GetFormatName());
     return nullptr;
+  }
+
+  // ROTTR: one EDRAM base is used with several colour formats in a single frame; log every distinct
+  // render target image created for the composition bases so the aliasing behaviour is visible.
+  if (!key.is_depth && (key.base_tiles == 904 || key.base_tiles == 720)) {
+    static uint32_t rottr_rt_created = 0;
+    if (rottr_rt_created < 40) {
+      ++rottr_rt_created;
+      REXGPU_INFO(
+          "[ROTTR rt created] n={} base={} pitch_tiles={} msaa={} guest_fmt={} vk_fmt={} "
+          "transfer_fmt={} extent={}x{}",
+          rottr_rt_created, uint32_t(key.base_tiles), uint32_t(key.pitch_tiles_at_32bpp),
+          uint32_t(key.msaa_samples), uint32_t(key.GetColorFormat()),
+          uint32_t(image_create_info.format), uint32_t(transfer_format), key.GetWidth(),
+          GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples));
+    }
   }
 
   // Create the image views.
