@@ -1,7 +1,8 @@
 # 第 7 版：apm 升频判定、memexport 回读、模版逐位复制
 
 **日期**：2026-12-24
-**适用**：Switch 移植版 `renut-ROTTR-TU4-2026-12-24-apm.nro`（92,100,464 B，SHA-256 `E9135B23B40D2E360339D52E1C247F35CAEE997B3587CCBFCF41FFE059055877`）
+**SD 卡文件名**：`rottr.nro`（放在 `/switch/rottr-switch/`，与 `rottr-switch.toml` 同级）
+**大小**：92,100,464 B　**SHA-256**：`E9135B23B40D2E360339D52E1C247F35CAEE997B3587CCBFCF41FFE059055877`
 
 这一版只动三处，全部围绕"画面正确性 + 把 GPU 频率放回它该在的档位"。
 
@@ -68,13 +69,15 @@ cd /e/rottr-switch-build && ninja -j 6 renut
 ```
 
 post-build 自动 `nacptool --create "Rise of the Tomb Raider" "Xiao Fan" 1.0.2` +
-`elf2nro --icon tools/switch/icon/rottr_icon.jpg`。
+`elf2nro --icon tools/switch/icon/rottr_icon.jpg`，产物 `renut.nro` 在仓库/SD 卡上统一叫 `rottr.nro`。
 
 ---
 
 ## English
 
 **Build 7 — apm clock acceptance, memexport readback, per-bit stencil copy.**
+
+SD filename is `rottr.nro`, placed next to `rottr-switch.toml` in `/switch/rottr-switch/`.
 
 1. **apm pinned the GPU at 76.8 MHz (real bug, fixed).** `apmSetPerformanceConfiguration(0x92220008)`
    succeeded, but `pcv` reports the *instantaneous* GPU clock, which sits at the lowest step while the
