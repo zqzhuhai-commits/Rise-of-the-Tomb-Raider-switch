@@ -41,9 +41,16 @@ The 3D scene now composites; a dark menu state and one black quad remain, see be
 
 **Known visual defects (in progress)**
 
-1. Large diagonal hatch/dither noise (roughly 8x8 pixel cells) over every mountain and snow surface — suspicion: a tiled/linear layout mismatch or an un-cleared shadow pattern;
-2. The sky clips to pure white, losing clouds and atmospheric depth;
+1. Large diagonal hatch/dither noise over every mountain and snow surface. A/B testing on 2026-12-24 with `--gamma_render_target_as_unorm16=false` removed (ramonDias07's suggestion, [issue #1](https://github.com/zqzhuhai-commits/Rise-of-the-Tomb-Raider-switch/issues/1)) produced an identical image (mean RGB within 0.4/255), so the flag is ruled out here; a 4× crop shows the stripes change orientation with each polygon facet, which pins the defect to texture space (decode layout / sampler), not presentation;
+2. The sky clips to pure white, losing clouds and atmospheric depth (unaffected by the same gamma A/B test);
 3. ~2.4 fps on software Vulkan / a weak GPU. Frame rate is explicitly not a goal right now.
+
+<p align=center>
+  <img src="docs/screenshots/2026-12-24-snow-default-gamma-374s.png" width="49%" alt="Default gamma, 374 s snow scene: hatch and white sky unchanged">
+  <img src="docs/screenshots/2026-12-24-hatch-zoom-4x.png" width="49%" alt="4x crop of the hatch: surface-aligned stripes">
+</p>
+
+<p align=center><sub><b>Left</b>: 374 s snow scene launched <i>without</i> the gamma flag — same hatch, same white sky <b>Right</b>: 4× crop — the stripes follow each facet's orientation and break at facet borders, i.e. texture-space, not screen-space. Test method and texture census: [docs/SCENE-PATTERN-2026-12-24-zh-en.md](docs/SCENE-PATTERN-2026-12-24-zh-en.md)</sub></p>
 
 Research port of the **Xbox 360** build of *Rise of the Tomb Raider* (2015). The PowerPC code is translated to C++ by
 [ReXGlue](https://github.com/rexglue/rexglue-sdk) and rebuilt for two targets: **Nintendo Switch** (Atmosphère, ARM64,

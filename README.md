@@ -37,9 +37,16 @@
 
 **遗留画面问题（进行中）**：
 
-1. 山体 / 积雪上出现大片 8×8 级斜纹抖动噪点，整片地形都有（疑似 tiled/linear 布局错配或阴影图案未消）；
-2. 天空过曝成纯白，丢失云层与大气层次；
+1. 山体 / 积雪上出现大片斜纹抖动噪点。2026-12-24 按 [issue #1](https://github.com/zqzhuhai-commits/Rise-of-the-Tomb-Raider-switch/issues/1) 作者 ramonDias07 的建议做对照：去掉 `--gamma_render_target_as_unorm16=false` 后画面**几乎逐像素相同**（全图均值差 ≤0.4/255），该参数在本后端已排除；4× 放大显示条纹随每个多边形面片改变方向、在面片交界处断开，说明问题在**纹理空间**（解码布局或采样参数），不在上屏/后处理；
+2. 天空过曝成纯白，丢失云层与大气层次（同一对照实验中该现象不变）；
 3. 帧率约 2.4 fps（软件 Vulkan / 弱显卡，非当前目标；用户已确认"显卡不好、帧率上不来也正常"）。
+
+<p align=center>
+  <img src="docs/screenshots/2026-12-24-snow-default-gamma-374s.png" width="49%" alt="默认 gamma 374 s 雪山：斜纹与白天空不变">
+  <img src="docs/screenshots/2026-12-24-hatch-zoom-4x.png" width="49%" alt="4× 放大：斜纹随面片朝向改变">
+</p>
+
+<p align=center><sub><b>左</b>：不带 gamma 参数的 374 s 雪山——斜纹、白天空完全一致　<b>右</b>：4× 放大——条纹随每个面片换向、在面片交界断开，属于纹理空间而非屏幕空间。对照方法与纹理普查见 [docs/SCENE-PATTERN-2026-12-24-zh-en.md](docs/SCENE-PATTERN-2026-12-24-zh-en.md)</sub></p>
 
 《古墓丽影：崛起》Xbox 360 基础版面向 Switch / Atmosphère 的静态重编译研究。采用 ReXGlue 将 PowerPC 程序转换为 C++，再交叉编译至 ARM64；当前图形路径为 SDK 的 Xenos / Vulkan FSI 后端。
 游戏版本指纹与逐文件清单见 [docs/GAME-FILES-zh-en.md](docs/GAME-FILES-zh-en.md)。
@@ -95,6 +102,7 @@
 - `docs/RENDER-STATUS-2026-12-23-zh-en.md`：**3D 画面修复的中英双语记录**（罪魁 pass、常量实测、遮罩实测、守卫实现、修复前后对照）。
 - `docs/REPO-STRUCTURE-2026-12-22-zh.md`：工作树结构与构建顺序（含 `librexgpu-xenos.so` 必须手动同步这个坑）。
 - `docs/SCREENSHOTS-zh-en.md`：测试截图索引（含整图均值与色数），可直接看图对照。
+- `docs/SCENE-PATTERN-2026-12-24-zh-en.md`：雪山场景取证——gamma 参数 A/B 对照（含实测均值表）、斜纹噪点归属判定、纹理普查清单与复现命令。
 - `docs/rottr-lab-notes.md`：§1–§24 完整实验笔记（§24 = 2026-12-23 的 3D 修复）。
 - `patches/`：`2026-12-22-vulkan-rottr.patch`（渲染修复完整 diff）、`2026-12-23-fog-guard.diff`（雾 pass 守卫）、需手工插入的两段带注释原文、改动文件的 SHA-256。
 - `sdk/`：本移植改动过的**全部 16 份 SDK 源码完整副本**，逐文件说明见下表。
