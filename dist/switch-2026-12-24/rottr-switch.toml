@@ -1,19 +1,29 @@
 # Rise of the Tomb Raider（360 CHT/CHS GOD TU4）Switch 版配置
-# 版本：第 7 版（2026-12-24）—— 与仓库根目录 rottr-switch.toml 相同
+# 第 7 版（2026-12-24）—— 与仓库根目录 rottr-switch.toml 逐行相同
 # 放在 NRO 同一目录：/switch/rottr-switch/rottr-switch.toml
+# 游戏数据：同目录 game/（含 default.xex）、update/（含 TITLEUPDATE 的 .tiger）、可选 dlc/
 
 user_language = 10
+
+# xenos 模拟 → Vulkan/NVK（不是 Renut 的 deko3d 渲染器）
 banjo_renderer = "emulated"
 gpu_plugin = "xenos"
+
 render_target_path_vulkan = "fsi"
 vulkan_validation_enabled = false
 log_level = "info"
 log_flush_level = "info"
+
 banjo_renut_memory_policy = false
 banjo_mesa_disk_cache_off = true
+
+# 第 7 版：apm 改成只看 EMC 是否被动过、GPU 读数只记录不判定，所以重新打开升频
 banjo_gpu_boost = true
+# 第 6 版：关 2x MSAA 与 stall dump
 native_2x_msaa = false
 banjo_stall_watch_seconds = 0
+
+# 第 7 版：memexport 走完整回读（修冰雪上的蓝/青色斑块）
 readback_memexport_fast = false
 
 # 若 [paths] 显示未找到 default.xex，取消注释并改成实际路径
