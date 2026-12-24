@@ -4,7 +4,7 @@
 
 # 2026-12-24 第 8 版：繁体中文。user_language 用的是主机系统设置的语言编号
 # （8 = 简体中文，17 = 繁体中文），不是 XDBF 的 XLanguage 编号；之前写的 10 不在表里，
-# 于是回落到英文 —— 实机主菜单一直是英文就是这个原因。
+# 于是回落到英文 —— 实机主菜单一直是英文就是这个原因。实机已确认变成中文。
 user_language = 17
 
 # 2026-12-24 第二版：改用 SDK 自带的 Xbox 360 GPU 模拟（xenos → Vulkan/NVK）。
@@ -16,21 +16,38 @@ gpu_plugin = "xenos"
 # 第 8 版：fsi → fbo。实机主菜单 2 fps 时 GPU 99% / 1305 MHz，而 SDK 对 fsi 的说明就是
 # "性能瓶颈主要是 overdraw"，我们这帧的 scissor 面积是 21.5 个 720p 屏 —— 软件混合 + 逐像素
 # interlock 在 NVK/Maxwell 上正好撞这一条。fbo 走固定管线混合与深度测试，像素格式覆盖略差。
-# 想回到高精度的 fsi，把同目录的 rottr-switch-fsi.toml 改名为 rottr-switch.toml。
 render_target_path_vulkan = "fbo"
+
+# 第 11 版：默认就按最低分辨率跑，只保留这一份配置。
+# 640×480 是这台机器的地板：SDK 的 video_mode 下限是 640×480，Xbox 360 的模式表里最小的
+# 也是 640×480（360p / 240p 不是合法视频模式，硬塞会让游戏取不到模式而起不来）。
+# 画面会被放大到面板、偏模糊，这是换帧率的代价；要回 720p 就把下面两行删掉。
+video_mode_width = 640
+video_mode_height = 480
+
+# 第 13 版：真正对帧率生效的一项是各向异性。
+# SDK 的 anisotropic_override 默认是 3 = 给所有带 mip 的贴图强行套 4× 各向异性，
+# 而本作最重的像素着色器一次要读 14~21 张贴图，4× 各向异性会把这些读取数再乘几倍。
+# 360 原机基本不开各向异性，这里关掉（0），是最省的一档。
+anisotropic_override = 0
+
+# 第 13 版纠正第 12 版：renut_resolution 与 banjo_renut_render_height_* 都只在 deko3d
+# 渲染器里生效，本移植走 NVK（Vulkan），这两项是空转 —— 上一版加了它们但画面分辨率没变，
+# 实机截图也证实了这一点，已删除，不再留无效项。Vulkan 这条路径目前没有把 3D 渲染目标
+# 缩到 720p 以下的开关（draw_resolution_scale 只能往上超采样，最低就是 1）。
+
 vulkan_validation_enabled = false
 log_level = "info"
 log_flush_level = "info"
 
-# Renut 自己的内存预留（上一版日志里 PhysicalHeap 连续分配失败成片），先关掉
+# Renut 自己的内存预留（日志里 PhysicalHeap 连续分配失败成片），先关掉
 banjo_renut_memory_policy = false
 banjo_mesa_disk_cache_off = true
 
 # 2026-12-24 第 5 版：实机 stderr 里 apm 把 GPU 从 307.2 MHz 试到 460.8 失败后，
 # 回落时只回到 76.8 MHz（原配置 0x00020003 报 76.8），GPU 比开机还慢 4 倍。
-# 第 7 版：那个回落是 apm 自己的判断错 —— pcv 报的是瞬时频率，
-# GPU 空闲时就是最低档 76.8，配置其实已经生效。switch_apm.cpp 改成"只看 EMC 是否被动过、
-# GPU 读数只记录不判定"，所以这里重新打开升频。
+# 第 7 版：那个回落是 apm 自己的判断错 —— pcv 报的是瞬时频率，GPU 空闲时就是最低档 76.8，
+# 配置其实已经生效。switch_apm.cpp 改成"只看 EMC 是否被动过、GPU 读数只记录不判定"。
 banjo_gpu_boost = true
 # 第 6 版：实机确认不是卡死，是 NVK 在 TX1 上帧率极低（每帧几十秒，日志看起来像"停笔"）。
 # 先把最贵的两项关掉：2x MSAA（本作大量小三角形，NVK 上带宽翻倍）和每 1 秒一次的 stall dump。
@@ -39,7 +56,15 @@ banjo_stall_watch_seconds = 0
 
 # 第 7 版：issue 正文第 6 节 —— 冰雪上的蓝/青色斑块来自 memexport 快路径把同一地址上一次的结果
 # 交给 CPU（c34 里成了位置和半径而非颜色）。CPU 要等 GPU，但正确性优先，这里显式关掉。
+# 第 10 版：这条慢路径不再每次现申请显存，改成一块常驻缓冲复用。
 readback_memexport_fast = false
+
+# 2026-12-24 第 9 版：管线创建真正异步化。原来每帧结束会在渲染线程上把创建队列整队做完，
+# 再阻塞等后台线程收工 —— 异步等于变回同步；只画深度的那类管线（没有 PS，占位管线顶不上）
+# 更是每次都在渲染线程现编，实机日志里单条约 1 秒。现在渲染线程每帧最多帮 3 ms 且不再等待，
+# 没有 PS 的管线也丢给后台创建线程，等它的那几帧先跳过这条 draw。
+vulkan_pipeline_creation_threads = 3
+async_shader_compilation = true
 
 # 路径探测：新版会在 NRO 同目录按常见名字自动找 default.xex。
 # 若 rex_stderr.log 里 [paths] 显示未找到，把下面两行取消注释并改成实际路径
