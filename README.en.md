@@ -5,16 +5,6 @@
   <a href="README.en.md"><img src="https://img.shields.io/badge/English-brightgreen?style=for-the-badge" alt="English version"></a>
 </p>
 
-<p align=center>
-  <img src="docs/imgs/16-gameplay-202s.png" width="32%" alt="3D scene rendering in game, 202 s, lamp and bloom present">
-  <img src="docs/imgs/15-gameplay-163s.png" width="32%" alt="3D scene rendering in game">
-  <img src="docs/imgs/13-scene-draw12.png" width="32%" alt="3D scene draw replay">
-  <img src="docs/imgs/07-cg-ok-40s.png" width="32%" alt="Bink video playing">
-</p>
-
-<p align=center><sub><b>Left</b>: in-game 3D after the <b>2026-12-23 fix</b> — map board, clippings, bicycle, office chair, laptop, lamp, bookshelf, rug. <b>Middle</b>: a single scene draw replayed (geometry, textures, depth all correct). <b>Right</b>: Bink video plays correctly.<br>
-The 3D scene now composites; a dark menu state and one black quad remain, see below.</sub></p>
-
 ---
 
 ## 2026-12-24: title logo, main menu, and gameplay at last (PC debug ring)
@@ -61,24 +51,25 @@ Xenos/Vulkan backend. The PC ring exists so that translation and renderer bugs c
 
 ---
 
-## Status (2026-12-23)
+## Status (2026-12-24)
 
-The PC debug ring **renders the 3D scene correctly**. Bink video, the four vendor logos, font blitting and the 2D
-composite were already fine; the 3D frame used to be a full-screen grey wash with a large elliptical glow, and that is
-now traced to **one pass** (`ps = 6552BFF0A8D3AC16`, a depth-based atmosphere/fog composite) and fixed.
+The build now **boots on hardware** and reaches a playable prologue segment: cold start → title → Traditional Chinese
+main menu → load → Siberian snow climb. Frame rate is 2–3 fps, and loading takes tens of seconds to minutes. Every
+lever quantified on the PC side, every option ruled out, and the remaining visual defect are collected in
+[docs/PROGRESS-2026-12-24-v13-zh-en.md](docs/PROGRESS-2026-12-24-v13-zh-en.md).
 
 | Works | Still broken |
 |---|---|
-| Bink video playback (every `.bik` cinematic) | Menus and the attract loop are dark: in that state the atmosphere mask is never produced, so the guarded pass is dropped |
-| SE / Eidos / Crystal Dynamics / Nixxes logo sequence | An occasional large pure-black quad in game (3D geometry that turns with the camera, likely a volumetric light or projection cone) |
-| Font blitting and the 2D UI composite (`0x2D0` → `0x388` → front buffer) | Menu/HUD text still does not appear |
-| **3D scene rendering**: geometry, textures, depth, deferred lighting, fog, tone mapping, bloom | Frame rate on software Vulkan (`llvmpipe`) is not representative of hardware |
-| Guest geometry, textures and depth for scene draws (verified per-draw) | |
+| Cold start, title screen, Traditional Chinese main menu | Frame rate: 2–3 fps in game, tens of seconds of loading |
+| Bink video playback (every `.bik` cinematic) | Diagonal hatch/dither over rock and brick surfaces (texture space) |
+| SE / Eidos / Crystal Dynamics / Nixxes logo sequence | Sky clips to pure white |
+| Font blitting and the 2D UI composite (`0x2D0` → `0x388` → front buffer) | `MmAllocatePhysicalMemoryEx` / `BaseHeap::Alloc` fail 55/54 times per run |
+| 3D scene: geometry, textures, depth, deferred lighting, fog, tone mapping, bloom | Separating 3D resolution from HUD resolution needs work inside the Vulkan render-target layer |
 
-The fix, with all the numbers, is in
+The 2026-12-23 fix, with all the numbers, is in
 [docs/RENDER-STATUS-2026-12-23-zh-en.md](docs/RENDER-STATUS-2026-12-23-zh-en.md) (bilingual). Earlier evidence and the
 rejected experiments are in [docs/RENDER-STATUS-2026-12-22-zh.md](docs/RENDER-STATUS-2026-12-22-zh.md) (Chinese), and the
-lab notebook — now sections 1–24 — is [docs/rottr-lab-notes.md](docs/rottr-lab-notes.md) (Chinese, ~200 KB).
+lab notebook — sections 1–24 — is [docs/rottr-lab-notes.md](docs/rottr-lab-notes.md) (Chinese, ~200 KB).
 
 ---
 
@@ -140,7 +131,7 @@ rottr-ultimate-game_root\   -> --game_data_root
 rottr-ultimate-update\      -> --update_data_root
 ```
 
-No game code, XEX, or asset is stored in this repository, and no prebuilt binary is published.
+No game code, XEX, or asset is stored in this repository. The runnable Switch build is under [Releases](https://github.com/zqzhuhai-commits/Rise-of-the-Tomb-Raider-switch/releases).
 
 ---
 
@@ -156,10 +147,10 @@ No game code, XEX, or asset is stored in this repository, and no prebuilt binary
 | `analysis_overrides.toml` | Manual overrides for functions codegen cannot infer. |
 | `patches/` | `2026-12-22-vulkan-rottr.patch` (full unified diff), `2026-12-23-fog-guard.diff` (the fog-pass guard), the annotated source fragments, SHA-256 of the patched files. |
 | `sdk/` | **Complete** patched copies of all 16 SDK sources this port modifies — file by file below. |
-| `docs/` | Build notes, gap analysis, both render status documents, the lab notebook (sections 1–24), a bilingual screenshot index, and the evidence images. |
+| `docs/` | Build notes, gap analysis, render status documents, the lab notebook (sections 1–24), the performance ledger for build 13, a bilingual screenshot index, and the evidence images. |
 | `*-result.json`, `dependencies.lock.json` | Checkpoints left by each pipeline stage (historical, not re-run by CI). |
 
-Not in the repository: game files, the original XEX, code generated from it, build objects, NRO/NSP images, console keys.
+Not in the repository: game files, the original XEX, code generated from it, build objects, console keys.
 
 ### `sdk/` file by file
 
@@ -249,19 +240,19 @@ Useful debugging flags (all optional): `--vulkan_submission_diagnostics=true`,
 
 Cross-compilation is the default CMake configuration; `tools/` and `build_guest.sh` prepare the guest code, `build_runtime.sh`
 builds the runtime and Mesa/NVK, and the link/pack steps produce an NRO and an entry NSP with NRO0/ASET/NACP headers
-checked. The Switch build does **not** yet apply the Title Update or mount DLC. Nothing has been run on hardware, so
-`TESTING-zh.md` (Chinese) is still the pending first-boot procedure.
+checked. Configure with `-DREXGLUE_SWITCH_NVK=ON -DPLUME_SWITCH_NVK_LINK=ON`; without them the build grabs the deko3d
+renderer, which only intercepts the Direct3D layer and leaves this title black. The Switch build does **not** yet apply
+the Title Update or mount DLC.
 
 ---
 
 ## Known issues
 
-- Menus and the attract loop render dark (the atmosphere mask is unproduced there, so the guarded pass is dropped).
-- An occasional large pure-black quad in game.
-- Menu/HUD text does not draw yet.
-- `MmAllocatePhysicalMemoryEx` fails 16 times and `BaseHeap::Alloc` 54 times at startup (size `0x10000` each); effect
-  not yet confirmed.
-- Performance on software Vulkan is not representative of hardware.
+- Frame rate 2–3 fps in game, tens of seconds to minutes of loading (see `docs/PROGRESS-2026-12-24-v13-zh-en.md`).
+- Diagonal hatch over rock and brick surfaces; texture-space, not presentational.
+- Sky clips to pure white.
+- `MmAllocatePhysicalMemoryEx` fails 55 times and `BaseHeap::Alloc` 54 times at startup; effect not yet confirmed.
+- Separating 3D resolution from HUD resolution is not exposed on the Vulkan/NVK path; only the whole output can be reduced.
 
 ---
 
