@@ -1,36 +1,21 @@
 # Rise of the Tomb Raider（360 CHT/CHS GOD TU4）Switch 版配置
+# 版本：第 7 版（2026-12-24）—— 与仓库根目录 rottr-switch.toml 相同
 # 放在 NRO 同一目录：/switch/rottr-switch/rottr-switch.toml
-# 游戏数据：同目录 game/（含 default.xex）、update/（含 TITLEUPDATE 的 .tiger）、可选 dlc/
 
 user_language = 10
-
-# 2026-12-24 第二版：改用 SDK 自带的 Xbox 360 GPU 模拟（xenos → Vulkan/NVK）。
-# 上一版被锁死走 Renut 的 deko3d 渲染器，它只接管 Direct3D 层调用，
-# 本作不走那条路，所以 Vd* 全部被忽略 → 一直黑屏。
 banjo_renderer = "emulated"
 gpu_plugin = "xenos"
-
 render_target_path_vulkan = "fsi"
 vulkan_validation_enabled = false
 log_level = "info"
 log_flush_level = "info"
-
-# Renut 自己的内存预留（上一版日志里 PhysicalHeap 连续分配失败成片），先关掉
 banjo_renut_memory_policy = false
 banjo_mesa_disk_cache_off = true
-
-# 第 5 版：实机 stderr 里 apm 把 GPU 从 307.2 MHz 试到 460.8 失败后，
-# 回落时只回到 76.8 MHz（原配置 0x00020003 报 76.8），GPU 比开机还慢 4 倍。
-# 这一版不再动 apm，保持系统给的 307.2 MHz。
-banjo_gpu_boost = false
-
-# 第 6 版：实机确认不是卡死，是 NVK 在 TX1 上帧率极低（每帧几十秒，日志看起来像"停笔"）。
-# 先把最贵的两项关掉：2x MSAA 和每 1 秒一次的 stall dump。
+banjo_gpu_boost = true
 native_2x_msaa = false
 banjo_stall_watch_seconds = 0
+readback_memexport_fast = false
 
-# 路径探测：新版会在 NRO 同目录按常见名字自动找 default.xex。
-# 若 rex_stderr.log 里 [paths] 显示未找到，把下面两行取消注释并改成实际路径
-# （必须写到包含 default.xex 的那一层）。
+# 若 [paths] 显示未找到 default.xex，取消注释并改成实际路径
 # game_data_root   = "/switch/rottr-switch/game"
 # update_data_root = "/switch/rottr-switch/update"

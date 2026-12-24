@@ -4,9 +4,9 @@
 
 user_language = 10
 
-# 2026-12-24：改用 SDK 自带的 Xbox 360 GPU 模拟（xenos → Vulkan/NVK）。
-# 之前被 BANJO_SWITCH_NO_VULKAN 锁死走 Renut 的 deko3d 渲染器，它只接管 Direct3D 层调用，
-# 本作不走那条路，所以 Vd* 全被忽略 → 一直黑屏。
+# 2026-12-24 第二版：改用 SDK 自带的 Xbox 360 GPU 模拟（xenos → Vulkan/NVK）。
+# 上一版被锁死走 Renut 的 deko3d 渲染器，它只接管 Direct3D 层调用，
+# 本作不走那条路，所以 Vd* 全部被忽略 → 一直黑屏。
 banjo_renderer = "emulated"
 gpu_plugin = "xenos"
 
@@ -15,11 +15,27 @@ vulkan_validation_enabled = false
 log_level = "info"
 log_flush_level = "info"
 
-# Renut 自己的内存预留（实机日志里 PhysicalHeap 连续分配失败成片），先关掉
+# Renut 自己的内存预留（上一版日志里 PhysicalHeap 连续分配失败成片），先关掉
 banjo_renut_memory_policy = false
 banjo_mesa_disk_cache_off = true
 
-# 路径探测：新版会在 NRO 同目录按常见名字自动找 default.xex（game / game_root / extracted …），
-# 并向下扫一层子目录；找不到时 rex_stderr.log 里会列 [paths] 与同级目录。
+# 2026-12-24 第 5 版：实机 stderr 里 apm 把 GPU 从 307.2 MHz 试到 460.8 失败后，
+# 回落时只回到 76.8 MHz（原配置 0x00020003 报 76.8），GPU 比开机还慢 4 倍。
+# 第 7 版（2026-12-24）：那个回落是 apm 自己的判断错 —— pcv 报的是瞬时频率，
+# GPU 空闲时就是最低档 76.8，配置其实已经生效。switch_apm.cpp 改成"只看 EMC 是否被动过、
+# GPU 读数只记录不判定"，所以这里重新打开升频。
+banjo_gpu_boost = true
+# 第 6 版：实机确认不是卡死，是 NVK 在 TX1 上帧率极低（每帧几十秒，日志看起来像"停笔"）。
+# 先把最贵的两项关掉：2x MSAA（本作大量小三角形，NVK 上带宽翻倍）和每 1 秒一次的 stall dump。
+native_2x_msaa = false
+banjo_stall_watch_seconds = 0
+
+# 第 7 版：issue 正文第 6 节 —— 冰雪上的蓝/青色斑块来自 memexport 快路径把同一地址上一次的结果
+# 交给 CPU（c34 里成了位置和半径而非颜色）。CPU 要等 GPU，但正确性优先，这里显式关掉。
+readback_memexport_fast = false
+
+# 路径探测：新版会在 NRO 同目录按常见名字自动找 default.xex。
+# 若 rex_stderr.log 里 [paths] 显示未找到，把下面两行取消注释并改成实际路径
+# （必须写到包含 default.xex 的那一层）。
 # game_data_root   = "/switch/rottr-switch/game"
 # update_data_root = "/switch/rottr-switch/update"
