@@ -1,7 +1,25 @@
-# Compatibility test build; hardware behavior and performance are unverified.
+# Rise of the Tomb Raider（360 CHT/CHS GOD TU4）Switch 版配置
+# 放在 NRO 同一目录：/switch/rottr-switch/rottr-switch.toml
+# 游戏数据：同目录 game/（含 default.xex）、update/（含 TITLEUPDATE 的 .tiger）、可选 dlc/
+
 user_language = 10
+
+# 2026-12-24：改用 SDK 自带的 Xbox 360 GPU 模拟（xenos → Vulkan/NVK）。
+# 之前被 BANJO_SWITCH_NO_VULKAN 锁死走 Renut 的 deko3d 渲染器，它只接管 Direct3D 层调用，
+# 本作不走那条路，所以 Vd* 全被忽略 → 一直黑屏。
+banjo_renderer = "emulated"
 gpu_plugin = "xenos"
+
 render_target_path_vulkan = "fsi"
 vulkan_validation_enabled = false
 log_level = "info"
 log_flush_level = "info"
+
+# Renut 自己的内存预留（实机日志里 PhysicalHeap 连续分配失败成片），先关掉
+banjo_renut_memory_policy = false
+banjo_mesa_disk_cache_off = true
+
+# 路径探测：新版会在 NRO 同目录按常见名字自动找 default.xex（game / game_root / extracted …），
+# 并向下扫一层子目录；找不到时 rex_stderr.log 里会列 [paths] 与同级目录。
+# game_data_root   = "/switch/rottr-switch/game"
+# update_data_root = "/switch/rottr-switch/update"

@@ -1,10 +1,28 @@
 {
   "format": "NRO0",
-  "file_bytes": 78637253,
-  "sha256": "40757983a60c265a0b20578a7d3fd7791883aa0504760e4819ef470ad64f360f",
-  "segments_valid": true,
-  "nacp_title": "Rise of the Tomb Raider",
-  "nacp_version": "0.0.1-research",
-  "runtime_linked": true,
-  "device_tested": false
+  "builds": [
+    {
+      "name": "renut-ROTTR-TU4-2026-12-24.nro",
+      "file_bytes": 275869988,
+      "renderer": "renut-deko3d (REXGLUE_SWITCH_NVK=OFF)",
+      "device_tested": true,
+      "device_result": "black screen; gpu_plugin not set -> Vd* ignored; MmAllocatePhysicalMemoryEx failures; diagAbortWithResult 0xCD59"
+    },
+    {
+      "name": "renut-ROTTR-TU4-2026-12-24-b.nro",
+      "file_bytes": 275878180,
+      "renderer": "renut-deko3d (REXGLUE_SWITCH_NVK=OFF) + SD layout probing",
+      "device_tested": true,
+      "device_result": "black screen"
+    },
+    {
+      "name": "renut-ROTTR-TU4-2026-12-24-nvk.nro",
+      "file_bytes": 290877732,
+      "sha256": "21c375fc0fc43a986d607d64eb7541e632692bc4d79a088958669cc0a075fcd9",
+      "renderer": "xenos plugin on Vulkan/NVK (REXGLUE_SWITCH_NVK=ON, PLUME_SWITCH_NVK_LINK=ON, banjo_renderer=emulated)",
+      "device_tested": true,
+      "device_result": "black screen; no log captured yet"
+    }
+  ],
+  "note": "All NROs exceed GitHub's 100 MB file limit and are not committed; see docs/SWITCH-BLACK-SCREEN-2026-12-24-zh-en.md for the build recipe."
 }
