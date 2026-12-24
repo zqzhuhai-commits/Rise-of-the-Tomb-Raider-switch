@@ -5,16 +5,6 @@
   <a href="README.en.md"><img src="https://img.shields.io/badge/English-lightgrey?style=for-the-badge" alt="English version"></a>
 </p>
 
-<p align=center>
-  <img src="docs/imgs/16-gameplay-202s.png" width="32%" alt="3D 场景正常渲染（游戏内 202 s，暖光/台灯/泛光齐全）">
-  <img src="docs/imgs/15-gameplay-163s.png" width="32%" alt="3D 场景正常渲染（游戏内 163 s）">
-  <img src="docs/imgs/13-scene-draw12.png" width="32%" alt="3D 场景单 draw 重放">
-  <img src="docs/imgs/07-cg-ok-40s.png" width="32%" alt="Bink CG 正常播放">
-</p>
-
-<p align=center><sub><b>左</b>：<b>2026-12-23 修复后</b>的游戏内 3D 画面——地图墙、剪报板、自行车、老板椅、笔记本蓝屏、台灯、书架、地毯　<b>中</b>：3D 场景单 draw 重放（几何、贴图、深度都正确）　<b>右</b>：Bink CG 正常播放<br>
-3D 场景已能正常合成；剩下菜单偏暗与一块纯黑面片，见下文。</sub></p>
-
 ---
 
 ## 2026-12-24：标题 LOGO / 主菜单 / 进入游戏（PC 调试环实机截图）
@@ -33,7 +23,7 @@
 
 <p align=center><sub>同段落推进到 347 s：Lara 沿冰壁下行，操作与镜头跟随正常。遗留画面问题见本节末尾。</sub></p>
 
-**本轮达成**：从冷启动到进入可操作的序章实机流程已跑通（标题 → 自动存档提示 → 主菜单 → 载入 → 雪山攀爬），UI 文字与图形元素在 3D 场景上正常叠加。渲染链路证据（前缓冲 resolve 与 UI 绘制的先后关系、整帧写回 guest 内存）见 [docs/MENU-UI-FRONT-ORDER-2026-12-24-zh-en.md](docs/MENU-UI-FRONT-ORDER-2026-12-24-zh-en.md)、[docs/GAMEPLAY-2026-12-24-zh-en.md](docs/GAMEPLAY-2026-12-24-zh-en.md)。
+**本轮达成**：从冷启动到进入可操作的序章流程已跑通（标题 → 自动存档提示 → 主菜单 → 载入 → 雪山攀爬），UI 文字与图形元素在 3D 场景上正常叠加。渲染链路证据（前缓冲 resolve 与 UI 绘制的先后关系、整帧写回 guest 内存）见 [docs/MENU-UI-FRONT-ORDER-2026-12-24-zh-en.md](docs/MENU-UI-FRONT-ORDER-2026-12-24-zh-en.md)、[docs/GAMEPLAY-2026-12-24-zh-en.md](docs/GAMEPLAY-2026-12-24-zh-en.md)。
 
 **遗留画面问题（进行中）**：
 
@@ -48,7 +38,9 @@
 
 <p align=center><sub><b>左</b>：不带 gamma 参数的 374 s 雪山——斜纹、白天空完全一致　<b>右</b>：4× 放大——条纹随每个面片换向、在面片交界断开，属于纹理空间而非屏幕空间。对照方法与纹理普查见 [docs/SCENE-PATTERN-2026-12-24-zh-en.md](docs/SCENE-PATTERN-2026-12-24-zh-en.md)</sub></p>
 
-《古墓丽影：崛起》Xbox 360 基础版面向 Switch / Atmosphère 的静态重编译研究。采用 ReXGlue 将 PowerPC 程序转换为 C++，再交叉编译至 ARM64；当前图形路径为 SDK 的 Xenos / Vulkan FSI 后端。
+---
+
+《古墓丽影：崛起》Xbox 360 基础版面向 Switch / Atmosphère 的静态重编译研究。采用 ReXGlue 将 PowerPC 程序转换为 C++，再交叉编译至 ARM64；当前图形路径为 SDK 的 Xenos / Vulkan。
 游戏版本指纹与逐文件清单见 [docs/GAME-FILES-zh-en.md](docs/GAME-FILES-zh-en.md)。
 
 ## 游戏版本（本仓库唯一匹配的目标）
@@ -69,6 +61,8 @@
 
 **截至 2026-10-22：已在真实生成数据上跑通全部工具链（codegen 复现、607 trap 定位、631 条空隙声明经 codegen 验证、151,061 处直接调用改写）；已构建研究版 NRO 和入口 NSP，尚未进行 Switch 实机验证。此仓库处于首次启动验证阶段，不能认定游戏已可玩。**
 **截至 2026-12-23：PC 调试环已能正常渲染 3D 场景。** Bink CG、四段厂商 LOGO、字形 blit、2D 合成正常；3D 画面原先的"整屏灰白 + 大椭圆辉光"已定位到**一条 pass**（`ps=6552BFF0A8D3AC16`，基于深度的大气/雾叠加）并修好——当它采样的半分辨率大气遮罩 `1F6B0000`（640×360 `16_16_16_16`）为空时，着色器走常量分支输出 `rgb = 16.0`、`alpha ≈ 0.031`，混合又正好是 `src×ONE + dst×SRC_ALPHA`，于是把整面 HDR 合成乘没再叠上 16。修复为内容驱动的守卫 `vulkan_rottr_skip_empty_fog_pass`（默认开）。取证与数值见 `docs/RENDER-STATUS-2026-12-23-zh-en.md`，完整实验笔记见 `docs/rottr-lab-notes.md` §24。
+**截至 2026-12-24：已上 Switch 实机跑通。** 冷启动 → 标题 → 繁中主菜单 → 载入 → 序章雪山全流程可走；帧率 2–3 fps，加载阶段数十秒到数分钟。已量化的帧率项、已排除的开关和仍未解决的画面问题汇总在 `docs/PROGRESS-2026-12-24-v13-zh-en.md`。
+
 ## 已完成的验证
 | 项目 | 结果 |
 |---|---|
@@ -85,11 +79,13 @@
 | Horizon NRO | 完整链接、打包及 NRO0 / ASET / NACP 结构检查通过 |
 | 入口 NSP | PFS0、3 个 NCA 的哈希及解密头检查通过 |
 | 资源提取工具 | 主程序提取与 SHA-256 核对通过；完整资源提取尚未执行 |
-| Switch 实机启动、画面、声音、操作、存档、性能 | **待验证** |
+| Switch 实机启动 / 画面 / 报文 / 存档 | **已启动，画面与菜单正常（繁中），帧率 2–3 fps** |
+| Switch 实机声音 / 操作 / 性能达标 | 操作正常；声音与帧率尚未达标 |
+
 ## 仓库内容
 - `src/`、`CMakeLists.txt`、`cmake/`：应用入口与交叉编译配置。`CMakeLists.txt` 同时支持 Switch 交叉编译（默认）与 **native 宿主（PC）调试环** 两种配置。
 - `tools/`、`build_guest.sh`、`build_runtime.sh`：资源准备、翻译修正、编译与验证工具。
-- `tools/find_gaps.py`、`tools/analyze_traps.py`、`huecos.toml`、`tools/huecos_excluir.txt`：函数/缺口补全工具链——发现无函数归属的代码空隙、定位 607 个越界 switch trap，并把空隙声明为函数（详见 `docs/PORTING-GAP-ANALYSIS-zh.md` 第 0 步）。
+- `tools/find_gaps.py`、`tools/analyze_traps.py`、`huecos.toml`、`tools/huecos_excluir.toml`：函数/缺口补全工具链——发现无函数归属的代码空隙、定位 607 个越界 switch trap，并把空隙声明为函数（详见 `docs/PORTING-GAP-ANALYSIS-zh.md` 第 0 步）。
 - `build_pc.sh`：构建并运行 PC 调试环（见下），用 SDK 的 Xenos/Vulkan 在宿主机跑通重编译游戏，作为实机前的调试手段。
 - `dependencies.lock.json`：依赖提交、工具链镜像及补丁哈希。
 - `*-result.json`：各构建阶段留存的检查结果。它们记录历史检查点，未由本仓库 CI 重新执行；早期阶段中的 `switch_compiled: false` 或 `runtime_linked: false` 只描述该阶段。
@@ -98,6 +94,7 @@
 - `docs/REAL-DATA-ANALYSIS-zh.md`：拿到匹配 XEX 后在真实生成数据上跑通全部工具链的完整记录（2026-10-22）。
 - `TESTING-zh.md`：首次实机验证方法。
 - `docs/GAME-FILES-zh-en.md`：游戏版本指纹 + 下载形态（GOD 容器）、解包布局、`game_root` / `movies` / `update` / DLC 的**逐文件说明与字节数**。
+- `docs/PROGRESS-2026-12-24-v13-zh-en.md`：**帧率与画面问题的量化总账**（PC 侧逐项 A/B 数据、已排除的开关、斜纹问题的取证进度、内存分配失败次数）。
 - `docs/RENDER-STATUS-2026-12-22-zh.md`：渲染链路现状、已推翻的结论、已排除的改法、1 fps 约束、cvar 清单。
 - `docs/RENDER-STATUS-2026-12-23-zh-en.md`：**3D 画面修复的中英双语记录**（罪魁 pass、常量实测、遮罩实测、守卫实现、修复前后对照）。
 - `docs/REPO-STRUCTURE-2026-12-22-zh.md`：工作树结构与构建顺序（含 `librexgpu-xenos.so` 必须手动同步这个坑）。
@@ -131,7 +128,7 @@
 
 这 16 份是**整份文件**，直接覆盖到同版本的 rexglue-sdk 检出即可编译；若要对比差异，用 `patches/` 下的两个 diff。
 
-游戏资源、原始 XEX、生成的游戏代码、编译对象、NRO / NSP 和控制台密钥不放入本公开仓库。需要从自己的匹配游戏版本在本地准备。仓库当前没有可下载的公开二进制发行版。
+游戏资源、原始 XEX、生成的游戏代码、编译对象、NRO / NSP 和控制台密钥不放入本公开仓库。需要从自己的匹配游戏版本在本地准备。可运行的 Switch 包在 [Releases](https://github.com/zqzhuhai-commits/Rise-of-the-Tomb-Raider-switch/releases) 里。
 ## 当前修正
 - 补充 `0x82C21240` 函数识别提示，解决首次代码生成的未识别跳转。
 - 修正 GCC 对生成函数弱别名属性的处理，并检查编译后的符号表。
@@ -141,12 +138,11 @@
 - 转发器适配当前 libnx 的 `noreturn` 声明，修改方式见构建说明。
 - **2026-12-22 渲染修复**：resolve 读回写回后调用 `MarkRangeAsResolved`，让纹理缓存不再供旧副本（cvar `vulkan_rottr_resolve_marks_textures`，默认开）。改法与实测见 `patches/FIX-2026-12-22-zh.md`。
 - **2026-12-23 3D 修复**：深度雾 pass `6552BFF0A8D3AC16` 在其 640×360 大气遮罩为空时会用 `rgb=16.0 / alpha≈0.031` 抹平整面 HDR 合成；新增内容驱动的守卫 `vulkan_rottr_skip_empty_fog_pass`（默认开，`[ROTTR fog guard]` 日志）。修复后游戏内 3D 场景正常，详见 `docs/RENDER-STATUS-2026-12-23-zh-en.md`。
+- **2026-12-24 实机修复链**：`banjo_renderer="emulated"` + `gpu_plugin="xenos"` 走 NVK（原先被 deko3d 抢走渲染器导致黑屏）；`user_language=17` 得到繁体中文；`render_target_path_vulkan="fbo"` 把逐像素 interlock 的软混合换成固定管线；管线创建真正异步化（`vulkan_pipeline_creation_threads=3`）。
 ## 下一阶段
-0. **PC 调试环**：在装有 **Clang 18+ / GCC 13+** 的宿主机构建（`sh build_pc.sh`），用 SDK 的 Xenos/Vulkan 跑通重编译游戏。这是参考移植验证过的第 1 步——翻译错误（未覆盖函数、跳转表、分片）在 PC 上远比实机易定位；也会让 607 个越界 switch trap 有明确去处。
-1. 实机验证完整内存启动，收集 `/switch/rottr-switch/logs/` 日志。
-2. 定位首个运行期故障，验证线程、动态调用及 Xenos 渲染。
-3. 验证中文界面、声音、控制与存档，再测试游戏流程和性能。
-4. 基础版稳定后，再评估独立 TU 更新、DLC 及游戏专用优化。
-当前没有应用独立 TU4 更新或接入 DLC。配置中的中文语言值与存在的中文资源不能证明中文画面已经正确运行。代码生成结果中的 607 个越界 switch trap 标记也仍需要运行验证。
+1. **帧率**：已量化的项见 `docs/PROGRESS-2026-12-24-v13-zh-en.md`。当前唯一有效的是整体降输出（`video_mode 640×480`，+36%）与关各向异性（+6%）；要实现"3D 低分辨率 + HUD 清晰"必须在 Vulkan 渲染目标层自己做缩放，配置层面没有这个开关。
+2. **画面**：斜纹已锁定到纹理空间（粗糙表面材质的采样）；下一步按格式正确解码 tf0/tf1 贴图、dump 阴影视图 `1E1A0000`，见 `docs/SCENE-PATTERN-2026-12-24-zh-en.md`。
+3. **加载**：`MmAllocatePhysicalMemoryEx` / `BaseHeap::Alloc` 每轮固定 55/54 次连续分配失败，512 MB guest 堆吃满，对应长加载，尚未处理。
+4. 内存稳定后再评估独立 TU 与 DLC 接入。
 ## 许可及来源
 本仓库移植配置与工具以 GPL-3.0 发布，见 [LICENSE](LICENSE)。第三方组件遵循各自许可证，来源见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。游戏名称、代码与资源的权利归其原权利人；本仓库的许可证不授予游戏内容使用权。
