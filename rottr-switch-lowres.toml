@@ -1,0 +1,25 @@
+# Rise of the Tomb Raider（360 CHT/CHS GOD TU4）Switch 版配置 —— 低分辨率 A/B
+# 用法：改名成 rottr-switch.toml 覆盖默认配置后启动。
+# 目的：把 guest video mode 从 1280x720 降到 cvar 下限 640x480，看帧率是否按填充率比例上升。
+# 画面会变糊并被放大到面板，这是预期；测完换回 rottr-switch.toml 即可。
+
+user_language = 17
+
+banjo_renderer = "emulated"
+gpu_plugin = "xenos"
+
+render_target_path_vulkan = "fbo"
+vulkan_validation_enabled = false
+log_level = "info"
+log_flush_level = "info"
+
+# 低分辨率测试（cvar 范围：宽 640~4095，高 480~4095）
+video_mode_width = 640
+video_mode_height = 480
+
+banjo_renut_memory_policy = false
+banjo_mesa_disk_cache_off = true
+banjo_gpu_boost = true
+native_2x_msaa = false
+banjo_stall_watch_seconds = 0
+readback_memexport_fast = false
