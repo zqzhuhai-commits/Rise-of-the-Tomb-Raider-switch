@@ -15,6 +15,36 @@
 <p align=center><sub><b>Left</b>: in-game 3D after the <b>2026-12-23 fix</b> — map board, clippings, bicycle, office chair, laptop, lamp, bookshelf, rug. <b>Middle</b>: a single scene draw replayed (geometry, textures, depth all correct). <b>Right</b>: Bink video plays correctly.<br>
 The 3D scene now composites; a dark menu state and one black quad remain, see below.</sub></p>
 
+---
+
+## 2026-12-24: title logo, main menu, and gameplay at last (PC debug ring)
+
+<p align=center>
+  <img src="docs/screenshots/2026-12-24-noinput-title-54s.png" width="32%" alt="Title screen with the RISE OF THE TOMB RAIDER logo">
+  <img src="docs/screenshots/2026-12-24-noinput-menu-195s.png" width="32%" alt="Traditional Chinese main menu with 8 entries and save info">
+  <img src="docs/screenshots/2026-12-24-gameplay-230s.png" width="32%" alt="Prologue snow scene: objective banner composited over the 3D scene">
+</p>
+
+<p align=center><sub><b>Left</b>: 54 s — the title screen finally draws: `RISE OF THE TOMB RAIDER` logo, study background and "press start".
+<b>Middle</b>: 195 s — the full Traditional Chinese main menu (8 entries, save info, Y/X hints).
+<b>Right</b>: 230 s — the playable prologue (Siberian ice wall), UI objective banner correctly composited over 3D.</sub></p>
+
+<p align=center>
+  <img src="docs/screenshots/2026-12-24-gameplay-347s.png" width="52%" alt="Prologue 347 s: Lara descends the ice wall, terrain shows diagonal noise">
+</p>
+
+<p align=center><sub>The same segment pushed to 347 s: Lara descends the ice wall, input and camera follow work. Known visual defects are listed below.</sub></p>
+
+**Reached this round**: one cold start now reaches a playable prologue segment (title → autosave toast → main menu → load → snow climb), with UI text and sprites composited over the 3D scene. Evidence for the render path (front-buffer resolve ordering versus UI draws, full-frame write-back into guest memory) is in
+[docs/MENU-UI-FRONT-ORDER-2026-12-24-zh-en.md](docs/MENU-UI-FRONT-ORDER-2026-12-24-zh-en.md) and
+[docs/GAMEPLAY-2026-12-24-zh-en.md](docs/GAMEPLAY-2026-12-24-zh-en.md).
+
+**Known visual defects (in progress)**
+
+1. Large diagonal hatch/dither noise (roughly 8x8 pixel cells) over every mountain and snow surface — suspicion: a tiled/linear layout mismatch or an un-cleared shadow pattern;
+2. The sky clips to pure white, losing clouds and atmospheric depth;
+3. ~2.4 fps on software Vulkan / a weak GPU. Frame rate is explicitly not a goal right now.
+
 Research port of the **Xbox 360** build of *Rise of the Tomb Raider* (2015). The PowerPC code is translated to C++ by
 [ReXGlue](https://github.com/rexglue/rexglue-sdk) and rebuilt for two targets: **Nintendo Switch** (Atmosphère, ARM64,
 Mesa/NVK) and a **native PC debug ring** (Linux x86_64, WSL) that runs the same recompiled program against the SDK's

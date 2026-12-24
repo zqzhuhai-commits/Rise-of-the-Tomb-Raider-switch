@@ -15,6 +15,32 @@
 <p align=center><sub><b>左</b>：<b>2026-12-23 修复后</b>的游戏内 3D 画面——地图墙、剪报板、自行车、老板椅、笔记本蓝屏、台灯、书架、地毯　<b>中</b>：3D 场景单 draw 重放（几何、贴图、深度都正确）　<b>右</b>：Bink CG 正常播放<br>
 3D 场景已能正常合成；剩下菜单偏暗与一块纯黑面片，见下文。</sub></p>
 
+---
+
+## 2026-12-24：标题 LOGO / 主菜单 / 进入游戏（PC 调试环实机截图）
+
+<p align=center>
+  <img src="docs/screenshots/2026-12-24-noinput-title-54s.png" width="32%" alt="标题画面：RISE OF THE TOMB RAIDER LOGO 完整出图">
+  <img src="docs/screenshots/2026-12-24-noinput-menu-195s.png" width="32%" alt="繁体中文主菜单 8 项 + 存档信息">
+  <img src="docs/screenshots/2026-12-24-gameplay-230s.png" width="32%" alt="序章雪山实机：任务条「攀升／前往山頂」正常叠加">
+</p>
+
+<p align=center><sub><b>左</b>：54 s 标题画面——`RISE OF THE TOMB RAIDER` LOGO、书房背景、Press Start 全部出图　<b>中</b>：195 s 完整繁中主菜单（8 项 + 存档信息 + Y/X 提示）　<b>右</b>：230 s 序章雪山实机——UI 任务条正常压在最上层 3D 场景上</sub></p>
+
+<p align=center>
+  <img src="docs/screenshots/2026-12-24-gameplay-347s.png" width="52%" alt="序章雪山 347 s：Lara 沿冰壁下行，山体出现斜纹噪点">
+</p>
+
+<p align=center><sub>同段落推进到 347 s：Lara 沿冰壁下行，操作与镜头跟随正常。遗留画面问题见本节末尾。</sub></p>
+
+**本轮达成**：从冷启动到进入可操作的序章实机流程已跑通（标题 → 自动存档提示 → 主菜单 → 载入 → 雪山攀爬），UI 文字与图形元素在 3D 场景上正常叠加。渲染链路证据（前缓冲 resolve 与 UI 绘制的先后关系、整帧写回 guest 内存）见 [docs/MENU-UI-FRONT-ORDER-2026-12-24-zh-en.md](docs/MENU-UI-FRONT-ORDER-2026-12-24-zh-en.md)、[docs/GAMEPLAY-2026-12-24-zh-en.md](docs/GAMEPLAY-2026-12-24-zh-en.md)。
+
+**遗留画面问题（进行中）**：
+
+1. 山体 / 积雪上出现大片 8×8 级斜纹抖动噪点，整片地形都有（疑似 tiled/linear 布局错配或阴影图案未消）；
+2. 天空过曝成纯白，丢失云层与大气层次；
+3. 帧率约 2.4 fps（软件 Vulkan / 弱显卡，非当前目标；用户已确认"显卡不好、帧率上不来也正常"）。
+
 《古墓丽影：崛起》Xbox 360 基础版面向 Switch / Atmosphère 的静态重编译研究。采用 ReXGlue 将 PowerPC 程序转换为 C++，再交叉编译至 ARM64；当前图形路径为 SDK 的 Xenos / Vulkan FSI 后端。
 游戏版本指纹与逐文件清单见 [docs/GAME-FILES-zh-en.md](docs/GAME-FILES-zh-en.md)。
 
