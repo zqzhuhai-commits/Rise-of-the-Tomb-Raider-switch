@@ -7,40 +7,37 @@
 
 ---
 
-## 2026-12-24: title logo, main menu, and gameplay at last (PC debug ring)
+## 2026-12-25: native renderer — full UI chain, 100% shader identification; the 3D world layer is still black
 
 <p align=center>
-  <img src="docs/screenshots/2026-12-24-noinput-title-54s.png" width="32%" alt="Title screen with the RISE OF THE TOMB RAIDER logo">
-  <img src="docs/screenshots/2026-12-24-noinput-menu-195s.png" width="32%" alt="Traditional Chinese main menu with 8 entries and save info">
-  <img src="docs/screenshots/2026-12-24-gameplay-230s.png" width="32%" alt="Prologue snow scene: objective banner composited over the 3D scene">
+  <img src="docs/screenshots/2026-12-25-native-title-120s.png" width="32%" alt="Title: logo and prompt correct, flat grey background with vertical black streaks">
+  <img src="docs/screenshots/2026-12-25-native-menu-241s.png" width="32%" alt="Traditional Chinese main menu fully correct, but the panel is perspective-sheared on a flat background">
+  <img src="docs/screenshots/2026-12-25-native-gameplay-845s.png" width="32%" alt="In game: objective banner correct, 3D world pure black">
 </p>
 
-<p align=center><sub><b>Left</b>: 54 s — the title screen finally draws: `RISE OF THE TOMB RAIDER` logo, study background and "press start".
-<b>Middle</b>: 195 s — the full Traditional Chinese main menu (8 entries, save info, Y/X hints).
-<b>Right</b>: 230 s — the playable prologue (Siberian ice wall), UI objective banner correctly composited over 3D.</sub></p>
+<p align=center><sub><b>Left</b>: 120 s title — logo and "press start" prompt correct; the study background is missing (flat grey with vertical black streaks).
+<b>Middle</b>: 241 s main menu — all 8 Traditional Chinese entries, save info ("Summit, 0% complete") and Y/X hints correct, but the whole panel is perspective-sheared and the background is flat.
+<b>Right</b>: 845 s in game — the objective banner ("Climb / Reach the summit") composites correctly over a pure-black world (only 1.95% of pixels non-zero = HUD only).</sub></p>
+
+**Reached this round** (native renderer path, PC debug ring): rectangle expansion now accepts 0-attribute / `SV_VertexID`-driven vertex shaders, so the title, the full Traditional Chinese main menu, the autosave toast and the objective banner all composite correctly; resolved targets are bucketed by swap base + size + base format, and non-aligned partial resolves are real cropped copies; a second shader-discovery pass grew the library to **1094 shaders (309 VS / 785 PS), 0 translation failures**, and identification is now **100%** (`0 not`, `0 draws without shaders`). Full record: [docs/PROGRESS-2026-12-25-native-zh-en.md](docs/PROGRESS-2026-12-25-native-zh-en.md).
+
+**Remaining problems (with the evidence pinned down)**:
+
+1. **The in-game 3D world is pure black**: the main scene colour target `1E2B0000` (1280×720, ~25 draws/frame) reads back **all zero in all 10 dump sets**, while `1D9A0000` (~14 draws/frame) reads back as a normals/depth-style encode where the mountain silhouette and Lara are clearly visible — geometry is being drawn and some G-buffers have content, but the scene colour output stays zero;
+2. `1E1C0000` (640×360, ~161 draws/frame) reads back as uniform red with sparse bright debris (mean R128.4 G4.5 B18.7) — abnormal content;
+3. the main-menu panel is perspective-sheared, title/menu backgrounds are flat, and the title has vertical black streaks — probably the same root cause as the world layer;
+4. draw rejection code 12 "vertices outside memory" ~14/frame (16,146 / 3,581,457 = 0.45%); `resolved crop contract failure 2` (pitch 640, backing 1280×720, guest formats 6↔26) 345×/30 min; copy/clear failures 3,646/82,650 (4.4%);
+5. ~1 fps under software rasterisation — not a hardware claim; the overall dark look is confirmed normal.
 
 <p align=center>
-  <img src="docs/screenshots/2026-12-24-gameplay-347s.png" width="52%" alt="Prologue 347 s: Lara descends the ice wall, terrain shows diagonal noise">
+  <img src="docs/screenshots/2026-12-25-native-target-normals-1D9A0000.png" width="32%" alt="1D9A0000 readback: normals/depth-style rainbow image, mountain and Lara visible">
+  <img src="docs/screenshots/2026-12-25-native-target-red-1E1C0000.png" width="32%" alt="1E1C0000 readback: uniform red with magenta debris">
+  <img src="docs/screenshots/2026-12-25-native-front-hudonly-1BF61000.png" width="32%" alt="Front buffer readback: black with HUD text only">
 </p>
 
-<p align=center><sub>The same segment pushed to 347 s: Lara descends the ice wall, input and camera follow work. Known visual defects are listed below.</sub></p>
+<p align=center><sub>Target readback dumps (resolved targets copied back inside the present submit): <b>left</b> `1D9A0000` — mountain + Lara in a normals/depth-style image; <b>middle</b> `1E1C0000` — uniform red + debris (abnormal); <b>right</b> front buffer `1BF61000` — HUD only. Questions posted to [issue #1](https://github.com/zqzhuhai-commits/Rise-of-the-Tomb-Raider-switch/issues/1).</sub></p>
 
-**Reached this round**: one cold start now reaches a playable prologue segment (title → autosave toast → main menu → load → snow climb), with UI text and sprites composited over the 3D scene. Evidence for the render path (front-buffer resolve ordering versus UI draws, full-frame write-back into guest memory) is in
-[docs/MENU-UI-FRONT-ORDER-2026-12-24-zh-en.md](docs/MENU-UI-FRONT-ORDER-2026-12-24-zh-en.md) and
-[docs/GAMEPLAY-2026-12-24-zh-en.md](docs/GAMEPLAY-2026-12-24-zh-en.md).
-
-**Known visual defects (in progress)**
-
-1. Large diagonal hatch/dither noise over every mountain and snow surface. A/B testing on 2026-12-24 with `--gamma_render_target_as_unorm16=false` removed (ramonDias07's suggestion, [issue #1](https://github.com/zqzhuhai-commits/Rise-of-the-Tomb-Raider-switch/issues/1)) produced an identical image (mean RGB within 0.4/255), so the flag is ruled out here; a 4× crop shows the stripes change orientation with each polygon facet, which pins the defect to texture space (decode layout / sampler), not presentation;
-2. The sky clips to pure white, losing clouds and atmospheric depth (unaffected by the same gamma A/B test);
-3. ~2.4 fps on software Vulkan / a weak GPU. Frame rate is explicitly not a goal right now.
-
-<p align=center>
-  <img src="docs/screenshots/2026-12-24-snow-default-gamma-374s.png" width="49%" alt="Default gamma, 374 s snow scene: hatch and white sky unchanged">
-  <img src="docs/screenshots/2026-12-24-hatch-zoom-4x.png" width="49%" alt="4x crop of the hatch: surface-aligned stripes">
-</p>
-
-<p align=center><sub><b>Left</b>: 374 s snow scene launched <i>without</i> the gamma flag — same hatch, same white sky <b>Right</b>: 4× crop — the stripes follow each facet's orientation and break at facet borders, i.e. texture-space, not screen-space. Test method and texture census: [docs/SCENE-PATTERN-2026-12-24-zh-en.md](docs/SCENE-PATTERN-2026-12-24-zh-en.md)</sub></p>
+The Switch package / config / Release are untouched this round; they remain at the 2026-12-24 emulated-path build 13 (hardware record: [docs/PROGRESS-2026-12-24-v13-zh-en.md](docs/PROGRESS-2026-12-24-v13-zh-en.md)).
 
 Research port of the **Xbox 360** build of *Rise of the Tomb Raider* (2015). The PowerPC code is translated to C++ by
 [ReXGlue](https://github.com/rexglue/rexglue-sdk) and rebuilt for two targets: **Nintendo Switch** (Atmosphère, ARM64,
@@ -57,6 +54,12 @@ The build now **boots on hardware** and reaches a playable prologue segment: col
 main menu → load → Siberian snow climb. Frame rate is 2–3 fps, and loading takes tens of seconds to minutes. Every
 lever quantified on the PC side, every option ruled out, and the remaining visual defect are collected in
 [docs/PROGRESS-2026-12-24-v13-zh-en.md](docs/PROGRESS-2026-12-24-v13-zh-en.md).
+
+**2026-12-25 addendum**: the native renderer path now draws the whole UI chain and identifies 100% of the game's
+shaders (1094-entry library), but the 3D world layer is still black — the scene colour target reads back all zero
+while a normals/depth-style target clearly contains the mountain and Lara. Evidence, the remaining-problem list and
+the questions posted to issue #1: [docs/PROGRESS-2026-12-25-native-zh-en.md](docs/PROGRESS-2026-12-25-native-zh-en.md).
+The Switch package stays at the 2026-12-24 emulated-path build 13.
 
 | Works | Still broken |
 |---|---|

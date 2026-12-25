@@ -7,36 +7,35 @@
 
 ---
 
-## 2026-12-24：标题 LOGO / 主菜单 / 进入游戏（PC 调试环实机截图）
+## 2026-12-25：原生渲染器——UI 全链路出图、着色器 100% 识别；3D 世界层仍黑
 
 <p align=center>
-  <img src="docs/screenshots/2026-12-24-noinput-title-54s.png" width="32%" alt="标题画面：RISE OF THE TOMB RAIDER LOGO 完整出图">
-  <img src="docs/screenshots/2026-12-24-noinput-menu-195s.png" width="32%" alt="繁体中文主菜单 8 项 + 存档信息">
-  <img src="docs/screenshots/2026-12-24-gameplay-230s.png" width="32%" alt="序章雪山实机：任务条「攀升／前往山頂」正常叠加">
+  <img src="docs/screenshots/2026-12-25-native-title-120s.png" width="32%" alt="标题：LOGO 与按下提示正确，背景灰黑带竖向黑条纹">
+  <img src="docs/screenshots/2026-12-25-native-menu-241s.png" width="32%" alt="繁中主菜单 8 项 + 存档信息全对，面板透视斜切、背景纯色">
+  <img src="docs/screenshots/2026-12-25-native-gameplay-845s.png" width="32%" alt="游戏内：任务条正确叠加，3D 世界纯黑">
 </p>
 
-<p align=center><sub><b>左</b>：54 s 标题画面——`RISE OF THE TOMB RAIDER` LOGO、书房背景、Press Start 全部出图　<b>中</b>：195 s 完整繁中主菜单（8 项 + 存档信息 + Y/X 提示）　<b>右</b>：230 s 序章雪山实机——UI 任务条正常压在最上层 3D 场景上</sub></p>
+<p align=center><sub><b>左</b>：120 s 标题——LOGO 与「按下」提示正确，书房背景缺失、带竖向黑条纹　<b>中</b>：241 s 主菜单——8 项繁中 + 存档信息「山頂 0% 完成」+ Y/X 提示全对，但面板整体透视斜切、背景纯灰褐　<b>右</b>：845 s 游戏内——任务条「攀升／前往山頂」正确，3D 世界纯黑（非零像素仅 1.95% = 只有 HUD）</sub></p>
+
+**本轮达成**（原生渲染器路径，PC 调试环）：矩形展开支持 0 属性 / `SV_VertexID` 驱动的顶点着色器后，标题、繁中主菜单、自动存档提示、任务目标条全部正确合成；resolved 目标按「交换基址 + 尺寸 + 基格式」分桶、非对齐 partial resolve 改真实裁剪拷贝；第二轮着色器发现把库补到 **1094 个（309 VS / 785 PS），翻译 0 失败**，识别率 **100%**（`0 not`、`0 draws without shaders`）。完整记录见 [docs/PROGRESS-2026-12-25-native-zh-en.md](docs/PROGRESS-2026-12-25-native-zh-en.md)。
+
+**剩余问题（已定位到的证据）**：
+
+1. **游戏内 3D 世界纯黑**：主场景色目标 `1E2B0000`（1280×720，每帧 ~25 次绘制）10 组回读转储**全部全零**；而 `1D9A0000`（每帧 ~14 次绘制）回读是法线/深度编码样图像，山体轮廓与 Lara 人形清晰可见——几何在画、部分 G-buffer 有内容，场景色输出恒零；
+2. `1E1C0000`（640×360，每帧 ~161 次绘制）回读为纯红底 + 稀疏亮碎屑（均值 R128.4 G4.5 B18.7），内容异常；
+3. 主菜单面板透视斜切、标题/菜单背景纯色、标题竖向黑条纹——疑似与世界层同根因；
+4. 绘制拒绝 code 12「顶点流超出 guest 内存」~14 次/帧（16,146 / 3,581,457 = 0.45%）；`resolved crop contract failure 2`（pitch 640 / backing 1280×720 / guest 格式 6↔26）345 次/30 分钟；copy/clear failures 3,646/82,650（4.4%）；
+5. 软件光栅 ~1 fps，帧率不作实机结论；整体偏暗为已确认的正常表现。
 
 <p align=center>
-  <img src="docs/screenshots/2026-12-24-gameplay-347s.png" width="52%" alt="序章雪山 347 s：Lara 沿冰壁下行，山体出现斜纹噪点">
+  <img src="docs/screenshots/2026-12-25-native-target-normals-1D9A0000.png" width="32%" alt="1D9A0000 回读：法线/深度样彩虹图，山体与 Lara 可见">
+  <img src="docs/screenshots/2026-12-25-native-target-red-1E1C0000.png" width="32%" alt="1E1C0000 回读：纯红底 + 品红碎屑">
+  <img src="docs/screenshots/2026-12-25-native-front-hudonly-1BF61000.png" width="32%" alt="前缓冲回读：黑底只有 HUD 文字">
 </p>
 
-<p align=center><sub>同段落推进到 347 s：Lara 沿冰壁下行，操作与镜头跟随正常。遗留画面问题见本节末尾。</sub></p>
+<p align=center><sub>目标回读转储（Present 提交内回读 resolved 目标）：<b>左</b> `1D9A0000`——山体 + Lara 的法线/深度样图像　<b>中</b> `1E1C0000`——纯红底 + 碎屑（异常）　<b>右</b> 前缓冲 `1BF61000`——只有 HUD。问题与提问已贴到 [issue #1](https://github.com/zqzhuhai-commits/Rise-of-the-Tomb-Raider-switch/issues/1)。</sub></p>
 
-**本轮达成**：从冷启动到进入可操作的序章流程已跑通（标题 → 自动存档提示 → 主菜单 → 载入 → 雪山攀爬），UI 文字与图形元素在 3D 场景上正常叠加。渲染链路证据（前缓冲 resolve 与 UI 绘制的先后关系、整帧写回 guest 内存）见 [docs/MENU-UI-FRONT-ORDER-2026-12-24-zh-en.md](docs/MENU-UI-FRONT-ORDER-2026-12-24-zh-en.md)、[docs/GAMEPLAY-2026-12-24-zh-en.md](docs/GAMEPLAY-2026-12-24-zh-en.md)。
-
-**遗留画面问题（进行中）**：
-
-1. 山体 / 积雪上出现大片斜纹抖动噪点。2026-12-24 按 [issue #1](https://github.com/zqzhuhai-commits/Rise-of-the-Tomb-Raider-switch/issues/1) 作者 ramonDias07 的建议做对照：去掉 `--gamma_render_target_as_unorm16=false` 后画面**几乎逐像素相同**（全图均值差 ≤0.4/255），该参数在本后端已排除；4× 放大显示条纹随每个多边形面片改变方向、在面片交界处断开，说明问题在**纹理空间**（解码布局或采样参数），不在上屏/后处理；
-2. 天空过曝成纯白，丢失云层与大气层次（同一对照实验中该现象不变）；
-3. 帧率约 2.4 fps（软件 Vulkan / 弱显卡，非当前目标；用户已确认"显卡不好、帧率上不来也正常"）。
-
-<p align=center>
-  <img src="docs/screenshots/2026-12-24-snow-default-gamma-374s.png" width="49%" alt="默认 gamma 374 s 雪山：斜纹与白天空不变">
-  <img src="docs/screenshots/2026-12-24-hatch-zoom-4x.png" width="49%" alt="4× 放大：斜纹随面片朝向改变">
-</p>
-
-<p align=center><sub><b>左</b>：不带 gamma 参数的 374 s 雪山——斜纹、白天空完全一致　<b>右</b>：4× 放大——条纹随每个面片换向、在面片交界断开，属于纹理空间而非屏幕空间。对照方法与纹理普查见 [docs/SCENE-PATTERN-2026-12-24-zh-en.md](docs/SCENE-PATTERN-2026-12-24-zh-en.md)</sub></p>
+Switch 包 / 配置 / Release 本轮不动，仍停在 2026-12-24 模拟路径第 13 版（该版的实机记录见 [docs/PROGRESS-2026-12-24-v13-zh-en.md](docs/PROGRESS-2026-12-24-v13-zh-en.md)）。
 
 ---
 
@@ -62,6 +61,7 @@
 **截至 2026-10-22：已在真实生成数据上跑通全部工具链（codegen 复现、607 trap 定位、631 条空隙声明经 codegen 验证、151,061 处直接调用改写）；已构建研究版 NRO 和入口 NSP，尚未进行 Switch 实机验证。此仓库处于首次启动验证阶段，不能认定游戏已可玩。**
 **截至 2026-12-23：PC 调试环已能正常渲染 3D 场景。** Bink CG、四段厂商 LOGO、字形 blit、2D 合成正常；3D 画面原先的"整屏灰白 + 大椭圆辉光"已定位到**一条 pass**（`ps=6552BFF0A8D3AC16`，基于深度的大气/雾叠加）并修好——当它采样的半分辨率大气遮罩 `1F6B0000`（640×360 `16_16_16_16`）为空时，着色器走常量分支输出 `rgb = 16.0`、`alpha ≈ 0.031`，混合又正好是 `src×ONE + dst×SRC_ALPHA`，于是把整面 HDR 合成乘没再叠上 16。修复为内容驱动的守卫 `vulkan_rottr_skip_empty_fog_pass`（默认开）。取证与数值见 `docs/RENDER-STATUS-2026-12-23-zh-en.md`，完整实验笔记见 `docs/rottr-lab-notes.md` §24。
 **截至 2026-12-24：已上 Switch 实机跑通。** 冷启动 → 标题 → 繁中主菜单 → 载入 → 序章雪山全流程可走；帧率 2–3 fps，加载阶段数十秒到数分钟。已量化的帧率项、已排除的开关和仍未解决的画面问题汇总在 `docs/PROGRESS-2026-12-24-v13-zh-en.md`。
+**截至 2026-12-25：原生渲染器路径 UI 全链路出图、着色器 100% 识别（1094 个库），3D 世界层仍黑。** 主场景色目标回读恒零而法线/深度样目标有山体与 Lara——几何在画、场景色输出为零。证据、剩余问题清单与向 issue #1 的提问见 `docs/PROGRESS-2026-12-25-native-zh-en.md`。Switch 包仍停在 12-24 模拟路径第 13 版。
 
 ## 已完成的验证
 | 项目 | 结果 |
@@ -95,6 +95,7 @@
 - `TESTING-zh.md`：首次实机验证方法。
 - `docs/GAME-FILES-zh-en.md`：游戏版本指纹 + 下载形态（GOD 容器）、解包布局、`game_root` / `movies` / `update` / DLC 的**逐文件说明与字节数**。
 - `docs/PROGRESS-2026-12-24-v13-zh-en.md`：**帧率与画面问题的量化总账**（PC 侧逐项 A/B 数据、已排除的开关、斜纹问题的取证进度、内存分配失败次数）。
+- `docs/PROGRESS-2026-12-25-native-zh-en.md`：**原生渲染器两阶段进展**（发现机制建库 539→772→1094、识别率 0→96%→100%、UI 全链路修复、目标回读转储证据、剩余问题清单）。
 - `docs/RENDER-STATUS-2026-12-22-zh.md`：渲染链路现状、已推翻的结论、已排除的改法、1 fps 约束、cvar 清单。
 - `docs/RENDER-STATUS-2026-12-23-zh-en.md`：**3D 画面修复的中英双语记录**（罪魁 pass、常量实测、遮罩实测、守卫实现、修复前后对照）。
 - `docs/REPO-STRUCTURE-2026-12-22-zh.md`：工作树结构与构建顺序（含 `librexgpu-xenos.so` 必须手动同步这个坑）。
