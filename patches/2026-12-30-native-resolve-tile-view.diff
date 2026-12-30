@@ -1,0 +1,235 @@
+diff --git a/app/src/me/masseffect/masseffect_native_targets.cpp b/app/src/me/masseffect/masseffect_native_targets.cpp
+index cecb228..983dca9 100644
+--- a/app/src/me/masseffect/masseffect_native_targets.cpp
++++ b/app/src/me/masseffect/masseffect_native_targets.cpp
+@@ -505,6 +505,17 @@ REXCVAR_DEFINE_BOOL(banjo_native_target_trace, false, "Banjo",
+                     "addresses ROTTR shares between a drawn view and a resolved one (1E1C0000, 1E2B0000, "
+                     "1F6B0000), with its pitch, height, guest format class and host format, so a view that is "
+                     "drawn into and a view that is resolved can be told apart");
++// ROTTR: the game draws and resolves one EDRAM tile through different guest views of it in the same frame. At
++// 1E2B0000 the frame parses the address as 8_8_8_8, 2_10_10_10 and 16_16_16_16; the draws land in the 8_8_8_8
++// and 16_16_16_16_FLOAT views, while the 16_16_16_16 view that the resolve of guest format 26 reads is never
++// drawn into: its image is empty and the buffer reads back all zero (the 3D scene is black). With this on, a
++// resolve whose own view has had no draw since its last resolve takes the words of the other 64bpp view of the
++// same EDRAM base and pitch first, as raw 16 bit words, so the guest's own interpretation of them does not change.
++REXCVAR_DEFINE_BOOL(banjo_native_resolve_from_tile_view, true, "Banjo",
++                    "Native renderer (correctness): a colour resolve whose own view has had no draw since its "
++                    "last resolve borrows the pixels of the other 64bpp view of the same EDRAM base and pitch "
++                    "(raw 16 bit words). ROTTR draws and resolves 1E2B0000 through different guest views of one "
++                    "tile: without this the 16_16_16_16 resolve reads an image that was never drawn into");
+ REXCVAR_DEFINE_BOOL(masseffect_native_invalidate_textures_each_copy, false, "MASSEFFECT",
+                     "Native renderer: drop the texture caches on every copy (the old behavior). "
+                     "Otherwise they are dropped only when a resolved texture is created, rebuilt, prepared or "
+@@ -1987,6 +1998,23 @@ const std::array<std::pair<const uint32_t*, size_t>, 10> codes_conversion{{
+         !(edram4_reason_ = 2, SynchronizeEDRAM4(*target_render, sync_area))) return false;
+     ActivateTargetColor(info_color & 0xFFF, pitch, *target_render);
+     if (resolved) {
++      // banjo_native_resolve_from_tile_view: this view may be one the game never draws into (ROTTR resolves
++      // 1E2B0000 through a different guest view than the one it draws it through): take the tile's words from the
++      // other 64bpp view of the same base and pitch first, so what follows copies content instead of an empty image.
++      if (REXCVAR_GET(banjo_native_target_trace) && base_resolved == 0x1E2B0000u && color_format == 5 &&
++          tile_view_diag_2_ < 12) {
++        // Whether the resolved 16_16_16_16 image this resolve writes is the one that was just created (and will be
++        // cleared by Prepare below) or one that already existed: a texture recreated per guest format is cleared
++        // again every time the format comes back.
++        ++tile_view_diag_2_;
++        REXLOG_INFO("[native] tile view resolve: {:08X} guest 26 resolve into a {}x{} host {} guest {} image, prepared "
++                    "{} revision {}",
++                    base_resolved, resolved->image.width, resolved->image.height,
++                    uint32_t(resolved->image.format), resolved->guest_format,
++                    uint32_t(resolved->image.prepared), resolved->revision);
++      }
++      if (REXCVAR_GET(banjo_native_resolve_from_tile_view))
++        ResolveFromTileView(*target_render, color_format, base_resolved);
+       Prepare(resolved->image);
+       // What the game asks for and what fits in the render target.
+       const uint32_t request_width =
+@@ -2130,6 +2158,9 @@ const std::array<std::pair<const uint32_t*, size_t>, 10> codes_conversion{{
+         }
+         }
+       }
++      // banjo_native_resolve_from_tile_view: the view has been read, so the next resolve of it starts from zero
++      // again (a view drawn into after this must not borrow).
++      NoteViewResolved(*target_render);
+     }
+     if (clear_color) {
+       const auto clear_rect = me::native::ClipClearRectangle(
+@@ -3022,6 +3053,17 @@ const std::array<std::pair<const uint32_t*, size_t>, 10> codes_conversion{{
+       if (!edram4_split_pending_.empty()) SplitsAfterPublishEDRAM4();
+       if (submission.banjo_padding_count) PaddingPoisonEDRAM4(submission);
+     }
++    // banjo_native_resolve_from_tile_view: which views this draw wrote. A resolve whose own view has had none
++    // since its last resolve borrows the tile's words from one of these (ROTTR's 1E2B0000: the game draws the tile
++    // through the 8_8_8_8 and 16_16_16_16_FLOAT views and resolves it through the 16_16_16_16 one).
++    if (REXCVAR_GET(banjo_native_resolve_from_tile_view) && mode4 && result && draws_ &&
++        draws_->Drawn() > draw_count_before) {
++      for (uint32_t slot = 1; slot < 5; ++slot) {
++        if ((edram4_draw_plan_.active_mask & (1u << slot)) && edram4_draw_images_[slot] &&
++            edram4_draw_writes_[slot])
++          NoteViewDrawn(*edram4_draw_images_[slot]);
++      }
++    }
+     edram4_split_pending_.clear();  // banjo_gpu_edram4_split_tiles: this draw's, used or not
+     return result;
+   }
+@@ -7414,7 +7456,11 @@ const std::array<std::pair<const uint32_t*, size_t>, 10> codes_conversion{{
+   }
+ 
+   VkImageView GetViewRaw64EDRAM4(Image& image) {
+-    if (!raw64_edram_supported_ || image.format != VK_FORMAT_R16G16B16A16_SFLOAT) return VK_NULL_HANDLE;
++    // banjo_native_resolve_from_tile_view: the signed 16_16_16_16 view is borrowed from too, so its words need a
++    // UINT view as much as the FP16 one's. UNORM/SNORM/SFLOAT/UINT of R16G16B16A16 are the same 64-bit texels.
++    if (!raw64_edram_supported_ || (image.format != VK_FORMAT_R16G16B16A16_SFLOAT &&
++                                    image.format != VK_FORMAT_R16G16B16A16_SNORM))
++      return VK_NULL_HANDLE;
+     auto [it, fresh] = views_raw64_edram_.try_emplace(image.image, VK_NULL_HANDLE);
+     if (fresh) {
+       VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+@@ -8865,6 +8911,13 @@ const std::array<std::pair<const uint32_t*, size_t>, 10> codes_conversion{{
+     } else if (source.format == VK_FORMAT_R16G16B16A16_SFLOAT &&
+                target.format == VK_FORMAT_R16G16B16A16_SFLOAT) {
+       pipeline = 2;
++    } else if (source.edram_64bpp && target.edram_64bpp &&
++               REXCVAR_GET(masseffect_native_edram_alias_mode) == 4) {
++      // banjo_native_resolve_from_tile_view: two 64bpp views of one EDRAM tile whose host formats differ (ROTTR's
++      // signed 16_16_16_16 and its 16_16_16_16_FLOAT). Pipeline 8 moves the raw 16-bit words, which is what the
++      // tile holds: letting a numeric conversion between the two formats decide what a word means would change
++      // the guest's data.
++      pipeline = 8;
+     } else {
+       return false;
+     }
+@@ -8993,6 +9046,89 @@ const std::array<std::pair<const uint32_t*, size_t>, 10> codes_conversion{{
+     return true;
+   }
+ 
++  // banjo_native_resolve_from_tile_view (ROTTR): one EDRAM tile is drawn through one guest view of it and resolved
++  // through another. At 1E2B0000 a frame parses the address as 8_8_8_8, 2_10_10_10 and 16_16_16_16; the draws land
++  // in the 8_8_8_8 and 16_16_16_16_FLOAT views, and the 16_16_16_16 view that the guest format 26 resolve reads is
++  // never drawn into, so that resolve copies an empty image and the buffer reads back all zero.
++  // When the view about to be resolved has had no draw since its last resolve, the words of the other 64bpp view of
++  // the same EDRAM base and pitch are copied into it first: the raw 16-bit words of the tile, so the guest's own
++  // signed or floating interpretation of them is left alone (see ConvertAliasEDRAM, pipeline 8).
++  void ResolveFromTileView(Image& target, uint32_t color_format, uint32_t base_resolved) {
++    // banjo_native_target_trace: the first resolves of the 1E2B0000 16_16_16_16 view say why they do or do not borrow.
++    if (REXCVAR_GET(banjo_native_target_trace) && color_format == 5 && base_resolved == 0x1E2B0000u &&
++        tile_view_diag_ < 24) {
++      ++tile_view_diag_;
++      std::string views;
++      for (auto& entry : targets_) {
++        Image& view = entry.second;
++        if (&view == &target || view.edram_base != target.edram_base) continue;
++        views += " [class " + std::to_string(uint32_t(view.edram_format)) + " " +
++                 std::to_string(view.width) + "x" + std::to_string(view.height) + " host " +
++                 std::to_string(uint32_t(view.format)) + " 64bpp " + std::to_string(uint32_t(view.edram_64bpp)) +
++                 " prepared " + std::to_string(uint32_t(view.prepared)) + " guest " +
++                 std::to_string(view.guest_width) + "x" + std::to_string(view.guest_height) + " msaa " +
++                 std::to_string(view.edram_msaa_x) + "/" + std::to_string(view.edram_msaa_y) + " pending " +
++                 std::to_string(ViewDrawsPending(view)) + "]";
++      }
++      REXLOG_INFO("[native] tile view resolve: {:08X} class 5 view: {}x{} host {} 64bpp {} prepared {} guest {}x{} "
++                  "depth {} msaa {}/{} pending {} base {:03X}; views at that base:{}",
++                  base_resolved, target.width, target.height, uint32_t(target.format),
++                  uint32_t(target.edram_64bpp), uint32_t(target.prepared), target.guest_width, target.guest_height,
++                  uint32_t(target.edram_depth), target.edram_msaa_x, target.edram_msaa_y,
++                  ViewDrawsPending(target), target.edram_base, views);
++    }
++    if (!target.edram_64bpp || target.edram_depth || target.guest_width || target.guest_height ||
++        !target.prepared)
++      return;
++    // The raw 16-bit copy is a mode 4 pipeline; other modes keep their own transfers.
++    if (REXCVAR_GET(masseffect_native_edram_alias_mode) != 4) return;
++    // ME_TILE_VIEW_FORCE: the same borrow even for a view that was drawn into, to find out whether the words of the
++    // tile are in the other 64bpp view (a diagnostic, never a shipping path).
++    const bool force = std::getenv("ME_TILE_VIEW_FORCE") != nullptr;
++    if (!force && ViewDrawsPending(target) != 0) return;  // the view itself was drawn into: its content is its own
++    Image* source = nullptr;
++    uint64_t source_pending = 0;
++    for (auto& entry : targets_) {
++      Image& view = entry.second;
++      if (&view == &target || view.edram_depth || !view.edram_64bpp || view.guest_width || view.guest_height ||
++          !view.prepared || view.edram_base != target.edram_base || view.width != target.width ||
++          view.height != target.height || view.edram_msaa_x != target.edram_msaa_x ||
++          view.edram_msaa_y != target.edram_msaa_y) {
++        continue;
++      }
++      const uint64_t pending = ViewDrawsPending(view);
++      if (pending > source_pending) {
++        source = &view;
++        source_pending = pending;
++      }
++    }
++    if (!source) return;
++    // The same view, with nothing drawn into it since the last borrow: the tile has not changed.
++    auto& supplier = tile_view_supplier_[&target];
++    if (supplier.first == source && supplier.second == source_pending) return;
++    const uint64_t trace_key = (uint64_t(base_resolved) << 8) | uint64_t(color_format);
++    const bool trace = tile_view_traced_.insert(trace_key).second && tile_view_traced_.size() <= 32;
++    Prepare(*source);
++    if (!ConvertAliasEDRAM(*source, target)) {
++      // No raw 16-bit view or no pipeline: leave the resolve as it was and do not retry before the next draw.
++      supplier = {source, source_pending};
++      if (trace) {
++        REXLOG_INFO("[native] tile view resolve: {:08X} guest format {} cannot borrow the words of view format {} "
++                    "(raw 16-bit copy unavailable); the resolve reads its own view as before",
++                    base_resolved, color_format, uint32_t(source->edram_format));
++      }
++      return;
++    }
++    supplier = {source, source_pending};
++    ++tile_view_transfers_;
++    if (trace) {
++      REXLOG_INFO("[native] tile view resolve: {:08X} guest format {} borrowed the words of view format {} host {} "
++                  "({} draws, {} of them since its last borrow), same base and pitch",
++                  base_resolved, color_format, uint32_t(source->edram_format), uint32_t(source->format),
++                  ViewDrawsTotal(*source), source_pending);
++    }
++  }
++
+   Image* GetDepth(uint32_t base, uint32_t format, uint32_t pitch) {
+     // The inputs of the path below: the arguments, the EDRAM MSAA mode, whether the draw may use the depth raster
+     // grid, and the two cvars it reads (format_depth_ and the D32S8 answer are fixed once known).
+@@ -11230,9 +11366,12 @@ const std::array<std::pair<const uint32_t*, size_t>, 10> codes_conversion{{
+         continue;
+       }
+       Image& img = it->second.image;
+-      const uint32_t bpp = 1u << Log2TexelBytes(img.format);
++      // ROTTR (temporary dump only): Log2TexelBytes has no entry for RGBA16_SNORM, so it reads as a 32-bit texel and
++      // the 16_16_16_16 images were never dumped. Their texel size comes from the format here, without touching the
++      // tile arithmetic the renderer itself uses.
+       const bool snorm16 = img.format == VK_FORMAT_R16G16B16A16_SNORM;
+       const bool f16 = img.format == VK_FORMAT_R16G16B16A16_SFLOAT;
++      const uint32_t bpp = snorm16 || f16 ? 8u : (1u << Log2TexelBytes(img.format));
+       const bool four = bpp == 8 ? (snorm16 || f16)
+                                  : (img.format == VK_FORMAT_R8G8B8A8_UNORM ||
+                                     img.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ||
+@@ -11888,6 +12027,29 @@ const std::array<std::pair<const uint32_t*, size_t>, 10> codes_conversion{{
+   uint64_t done_reads_ = 0;
+   // Copy inventory (NoteCopy).
+   uint64_t drawn_last_copy_ = 0;
++  // banjo_native_resolve_from_tile_view: draws per render target view, and for a view waiting to be resolved,
++  // which other 64bpp view last supplied its pixels and how much that view had drawn at the time (an unchanged
++  // tile is not copied twice).
++  struct ViewTally {
++    uint64_t draws = 0;
++    uint64_t resolved = 0;
++  };
++  std::unordered_map<const Image*, ViewTally> view_tally_;
++  std::unordered_map<const Image*, std::pair<const Image*, uint64_t>> tile_view_supplier_;
++  std::unordered_set<uint64_t> tile_view_traced_;
++  uint64_t tile_view_transfers_ = 0;
++  uint32_t tile_view_diag_ = 0;
++  uint32_t tile_view_diag_2_ = 0;
++  uint64_t ViewDrawsPending(const Image& image) const {
++    auto it = view_tally_.find(&image);
++    return it == view_tally_.end() ? 0 : it->second.draws - it->second.resolved;
++  }
++  uint64_t ViewDrawsTotal(const Image& image) const {
++    auto it = view_tally_.find(&image);
++    return it == view_tally_.end() ? 0 : it->second.draws;
++  }
++  void NoteViewDrawn(Image& image) { ++view_tally_[&image].draws; }
++  void NoteViewResolved(const Image& image) { view_tally_[&image].resolved = ViewDrawsTotal(image); }
+   std::unordered_map<uint32_t, CopyTarget> copies_per_target_;
+   std::chrono::steady_clock::time_point report_copies_{};
+   VkFormat format_depth_ = VK_FORMAT_UNDEFINED;
